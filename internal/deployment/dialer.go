@@ -16,6 +16,8 @@ type Session interface {
 
 	LoadCandidate(ctx context.Context, file RemoteFile) error
 
+	MergeCandidate(ctx context.Context, file RemoteFile) error
+
 	CommitConfirmed(ctx context.Context, timeout time.Duration) error
 
 	ReadActiveConfiguration(ctx context.Context) (Configuration, error)

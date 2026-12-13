@@ -13,6 +13,7 @@ const (
 	StageAwaitReady Stage = "wait for session readiness"
 	StageUpload     Stage = "upload"
 	StageLoad       Stage = "load"
+	StageMerge      Stage = "merge"
 	StageCommit     Stage = "commit"
 	StageInspect    Stage = "inspect"
 	StageApproval   Stage = "await confirmation"

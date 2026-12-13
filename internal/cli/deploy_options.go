@@ -19,10 +19,10 @@ import (
 )
 
 type deployOptions struct {
-	File, Host, User, Identity, KnownHosts         string
-	ConfirmTimeout, ConnectTimeout, CommandTimeout time.Duration
-	HostKeyAlgorithms                              string
-	Save                                           bool
+	File, MergeFile, Host, User, Identity, KnownHosts string
+	ConfirmTimeout, ConnectTimeout, CommandTimeout    time.Duration
+	HostKeyAlgorithms                                 string
+	Save                                              bool
 }
 
 func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) {
@@ -40,6 +40,7 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 	connect := flags.Duration("connect-timeout", 30*time.Second, "SSH connection timeout")
 	command := flags.Duration("command-timeout", 30*time.Second, "device operation timeout")
 	algorithms := flags.String("host-key-algorithms", "", "comma-separated SSH host key algorithms (match the trusted device key)")
+	mergeFile := flags.String("merge-file", "", "configuration fragment to merge after loading the replacement file")
 	save := flags.Bool("save", false, "persist configuration after acceptance")
 	rest := args
 	var file string
@@ -56,7 +57,7 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 		return deployOptions{}, errors.New("provide exactly one configuration file")
 	}
 	options := deployOptions{
-		File: file, Host: *host, User: *user, Identity: *identity, KnownHosts: *hosts,
+		File: file, MergeFile: *mergeFile, Host: *host, User: *user, Identity: *identity, KnownHosts: *hosts,
 		ConfirmTimeout: *timeout, ConnectTimeout: *connect, CommandTimeout: *command,
 		HostKeyAlgorithms: *algorithms, Save: *save,
 	}
@@ -153,6 +154,16 @@ func loadDeployment(options deployOptions) (deployment.Request, sshclient.Config
 	}
 	request := deployment.Request{
 		Artifact: deployment.Artifact{Content: content}, ConfirmTimeout: options.ConfirmTimeout, SaveAfterConfirm: options.Save,
+	}
+	if options.MergeFile != "" {
+		content, err := os.ReadFile(options.MergeFile)
+		if err != nil {
+			return deployment.Request{}, sshclient.Config{}, fmt.Errorf("--merge-file: %w", err)
+		}
+		if len(content) == 0 {
+			return deployment.Request{}, sshclient.Config{}, errors.New("--merge-file is empty")
+		}
+		request.MergeArtifact = &deployment.Artifact{Content: content}
 	}
 	connection := sshclient.Config{
 		Address: options.Host, User: options.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},

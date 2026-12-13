@@ -10,7 +10,8 @@ type Artifact struct {
 // Request pairs a replacement configuration with the time allowed to verify
 // it before the device rolls back unconfirmed changes.
 type Request struct {
-	Artifact Artifact
+	Artifact      Artifact
+	MergeArtifact *Artifact
 
 	ConfirmTimeout   time.Duration
 	SaveAfterConfirm bool

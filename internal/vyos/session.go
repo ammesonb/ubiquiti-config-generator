@@ -167,6 +167,22 @@ func (s *session) LoadCandidate(ctx context.Context, file deployment.RemoteFile)
 	return err
 }
 
+// MergeCandidate adds the uploaded settings to the loaded candidate before committing.
+func (s *session) MergeCandidate(ctx context.Context, file deployment.RemoteFile) error {
+	loaded := s.loaded
+	s.loaded, s.committed, s.confirmed = false, false, false
+	if !loaded {
+		return stageError(deployment.StageMerge, errors.New("no successfully loaded candidate"))
+	}
+	if !s.files[file] {
+		return stageError(deployment.StageMerge, errors.New("file was not uploaded by this session"))
+	}
+	_, err := s.run(ctx, deployment.StageMerge, s.withConfigurationSession(requireNoPendingConfirmation+
+		"merge "+quoteShellArgument(string(file))+" || builtin exit 1\n"))
+	s.loaded = err == nil
+	return err
+}
+
 // CommitConfirmed applies staged changes and arms rollback unless they are confirmed in time.
 func (s *session) CommitConfirmed(ctx context.Context, timeout time.Duration) error {
 	if timeout < time.Minute || timeout%time.Minute != 0 {

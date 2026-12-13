@@ -148,3 +148,34 @@ func TestCommandDiagnosticsAreRetainedWithoutPrinting(t *testing.T) {
 		t.Fatal("printable error exposed native diagnostics")
 	}
 }
+
+func TestMergeFailurePreventsCommit(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeTransport{}
+	s := newSession(client)
+	base, err := s.Upload(ctx, deployment.Artifact{Content: []byte("base")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlay, err := s.Upload(ctx, deployment.Artifact{Content: []byte("overlay")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoadCandidate(ctx, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MergeCandidate(ctx, overlay); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(client.input), "merge '"+string(overlay)+"'") {
+		t.Fatal("did not invoke native merge")
+	}
+	cause := errors.New("merge failed")
+	client.err = cause
+	requireStage(t, s.MergeCandidate(ctx, overlay), deployment.StageMerge)
+	calls := client.calls
+	requireStage(t, s.CommitConfirmed(ctx, time.Minute), deployment.StageCommit)
+	if client.calls != calls {
+		t.Fatal("attempted commit after failed merge")
+	}
+}

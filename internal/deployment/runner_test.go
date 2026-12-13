@@ -28,7 +28,8 @@ func (s *runnerSession) step(name string) error {
 func (s *runnerSession) Upload(context.Context, Artifact) (RemoteFile, error) {
 	return "uploaded", s.step("upload")
 }
-func (s *runnerSession) LoadCandidate(context.Context, RemoteFile) error { return s.step("load") }
+func (s *runnerSession) LoadCandidate(context.Context, RemoteFile) error  { return s.step("load") }
+func (s *runnerSession) MergeCandidate(context.Context, RemoteFile) error { return s.step("merge") }
 func (s *runnerSession) CommitConfirmed(context.Context, time.Duration) error {
 	return s.step("commit")
 }
@@ -209,5 +210,32 @@ func TestRunnerPreservesCleanupFailure(t *testing.T) {
 	_, err := testRunner(s).Deploy(context.Background(), runRequest(), readyDecision(Decision{}))
 	if !errors.Is(err, first) || !errors.Is(err, last) {
 		t.Fatalf("lost error: %v", err)
+	}
+}
+
+func TestRunnerMergesBeforeCommit(t *testing.T) {
+	for _, fail := range []string{"", "merge"} {
+		t.Run(fail, func(t *testing.T) {
+			cause := errors.New("merge failed")
+			s := &runnerSession{fail: fail, failure: cause}
+			r := testRunner(s)
+			r.PollInterval = time.Hour
+			request := runRequest()
+			request.MergeArtifact = &Artifact{Content: []byte("management")}
+			_, err := r.Deploy(context.Background(), request, readyDecision(Decision{Accepted: true}))
+			want := []string{"upload", "upload", "load", "merge"}
+			if fail == "" {
+				want = append(want, "commit", "pending", "pending", "confirm", "save")
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if !errors.Is(err, cause) {
+				t.Fatal(err)
+			}
+			want = append(want, "close")
+			if !reflect.DeepEqual(s.calls, want) {
+				t.Fatalf("calls=%v want=%v", s.calls, want)
+			}
+		})
 	}
 }

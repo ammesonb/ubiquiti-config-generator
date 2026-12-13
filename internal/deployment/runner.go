@@ -72,8 +72,20 @@ func (r Runner) Deploy(ctx context.Context, request Request, approval Approval) 
 	if err != nil {
 		return outcome, stepError(StageUpload, err)
 	}
+	var mergeFile RemoteFile
+	if request.MergeArtifact != nil {
+		mergeFile, err = session.Upload(ctx, *request.MergeArtifact)
+		if err != nil {
+			return outcome, stepError(StageUpload, err)
+		}
+	}
 	if err := session.LoadCandidate(ctx, file); err != nil {
 		return outcome, stepError(StageLoad, err)
+	}
+	if request.MergeArtifact != nil {
+		if err := session.MergeCandidate(ctx, mergeFile); err != nil {
+			return outcome, stepError(StageMerge, err)
+		}
 	}
 	// Start before commit and reserve time for confirmation to reduce the race with device rollback.
 	reserve := min(5*time.Second, request.ConfirmTimeout/10)
