@@ -14,6 +14,13 @@ import (
 	"github.com/ammesonb/ubiquiti-config-generator/internal/vyos"
 )
 
+const usageText = `Usage: ubiquiti-config-generator deploy FILE --host HOST:PORT --user USER --identity KEY --known-hosts FILE [--confirm-timeout 5m] [--save]
+       ubiquiti-config-generator --test --merge-file MANAGEMENT --output-dir NEW_DIRECTORY
+
+Verify connectivity and intended settings on the device before accepting the changes.
+Without acceptance, the device's rollback timer remains enabled.
+--save persists the configuration only after acceptance. Interactive input is required.`
+
 // Streams supplies the terminal used to review and accept a deployment.
 type Streams struct {
 	Input       io.Reader
@@ -25,8 +32,11 @@ type Streams struct {
 // Run deploys a complete configuration, returning a process exit status.
 func Run(ctx context.Context, args []string, streams Streams) int {
 	errorsLog := logging.New(streams.Error)
+	if len(args) > 0 && args[0] == "--test" {
+		return generateTestFiles(args[1:], streams)
+	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		_, _ = fmt.Fprintln(streams.Output, "Usage: ubiquiti-config-generator deploy FILE --host HOST:PORT --user USER --identity KEY --known-hosts FILE [--confirm-timeout 5m] [--save]\n\nVerify connectivity and intended settings on the device before accepting the changes.\nWithout acceptance, the device's rollback timer remains enabled.\n--save persists the configuration only after acceptance. Interactive input is required.")
+		_, _ = fmt.Fprintln(streams.Output, usageText)
 		return 0
 	}
 	if args[0] != "deploy" {
