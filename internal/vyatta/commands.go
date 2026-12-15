@@ -20,6 +20,7 @@ const (
 
 type firmwareCommands struct {
 	startup                  string
+	loadCommandDefinitions   string
 	preflight                func(context.Context, *session) error
 	prepareUpload            func(content, metadata []byte) []byte
 	requireNoPendingRollback string
@@ -68,6 +69,7 @@ func requireVyOSRollbackState(expected string) string {
 }
 
 var vyOSCommands = firmwareCommands{
+	loadCommandDefinitions:   requireSuccess("source /opt/vyatta/etc/functions/script-template"),
 	startup:                  configurationSessionScript,
 	requireNoPendingRollback: requireVyOSRollbackState("inactive"),
 	commit: func(timeout time.Duration) string {
@@ -97,6 +99,11 @@ if [ -e /var/run/confirm.job ]; then
 fi`
 
 var edgeOSCommands = firmwareCommands{
+	// EdgeOS exposes the configuration functions only when entering configuration mode.
+	loadCommandDefinitions: shellScript(
+		"_OFR_CONFIGURE=ok",
+		requireSuccess("source /etc/bash_completion.d/vyatta-cfg"),
+	),
 	startup:                  edgeOSSessionScript,
 	preflight:                prepareEdgeOS,
 	prepareUpload:            addEdgeOSMetadata,
@@ -124,6 +131,7 @@ var edgeOSMetadataLine = regexp.MustCompile(`(?m)^/\*[^\r\n]*(?:Warning:|vyatta-
 
 var edgeOSChecks = []preflightCheck{
 	{"type commit-confirm", "commit-confirm is unavailable"},
+	{"type load", "load is unavailable"},
 	{"type confirm", "confirm is unavailable"},
 	{"type merge", "merge is unavailable"},
 	{"test -x /opt/vyatta/sbin/vyatta-save-config.pl", "configuration save utility is unavailable"},

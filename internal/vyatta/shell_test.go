@@ -137,6 +137,24 @@ func TestShellArgumentRoundTrip(t *testing.T) {
 	}
 }
 
+func TestEdgeOSLoadsCommandsInExistingSession(t *testing.T) {
+	s := newEdgeOSSession(nil)
+	s.configurationSessionPID = "123"
+	script := `cli-shell-api() {
+  if [ "$1" = getSessionEnv ]; then printf 'readonly session_id=%s' "$2"; fi
+}
+source() {
+  [ "$1" = /etc/bash_completion.d/vyatta-cfg ] || return 1
+  [ "$_OFR_CONFIGURE" = ok ] && [ "$session_id" = 123 ] || return 1
+  load() { printf '%s' "$session_id"; }
+}
+` + s.withConfigurationSession("load")
+	stdout, _ := runBash(t, script)
+	if string(stdout) != "123" {
+		t.Fatalf("load used unexpected session %q", stdout)
+	}
+}
+
 func TestSessionSetupOutputDoesNotEnterConfiguration(t *testing.T) {
 	s := newSession(nil)
 	s.configurationSessionPID = "123"

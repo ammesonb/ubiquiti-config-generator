@@ -224,7 +224,7 @@ func (s *session) withConfigurationSession(commands ...string) string {
 		"{",
 		s.configurationEnvironment(),
 		requireSuccess("cli-shell-api inSession"),
-		requireSuccess("source /opt/vyatta/etc/functions/script-template"),
+		s.commands.loadCommandDefinitions,
 		"} >&2",
 		shellScript(commands...),
 	)
