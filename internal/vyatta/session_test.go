@@ -1,4 +1,4 @@
-package vyos
+package vyatta
 
 import (
 	"bytes"

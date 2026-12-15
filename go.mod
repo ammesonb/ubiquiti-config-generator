@@ -3,6 +3,7 @@ module github.com/ammesonb/ubiquiti-config-generator
 go 1.27.1
 
 require (
+	github.com/Microsoft/go-winio v0.6.2
 	github.com/caarlos0/env/v11 v11.4.1
 	github.com/fatih/color v1.19.0
 	github.com/joho/godotenv v1.5.1

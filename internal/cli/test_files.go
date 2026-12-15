@@ -9,10 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/ammesonb/ubiquiti-config-generator/internal/logging"
 )
 
 func generateTestFiles(args []string, streams Streams) int {
-	flags := flag.NewFlagSet("--test", flag.ContinueOnError)
+	flags := flag.NewFlagSet("--generate-test-files", flag.ContinueOnError)
 	flags.SetOutput(streams.Error)
 	management := flags.String("merge-file", "", "required: management configuration to preserve unchanged")
 	directory := flags.String("output-dir", "", "required: new directory for generated test files")
@@ -23,7 +25,7 @@ func generateTestFiles(args []string, streams Streams) int {
 		return 2
 	}
 	if *management == "" || *directory == "" || flags.NArg() != 0 {
-		_, _ = fmt.Fprintln(streams.Error, "--test requires --merge-file and --output-dir, with no positional arguments")
+		_, _ = fmt.Fprintln(streams.Error, "--generate-test-files requires --merge-file and --output-dir, with no positional arguments")
 		return 2
 	}
 	content, err := os.ReadFile(*management)
@@ -41,8 +43,10 @@ func generateTestFiles(args []string, streams Streams) int {
 		_, _ = fmt.Fprintf(streams.Error, "--output-dir: %v\n", err)
 		return 1
 	}
+	log := logging.New(streams.Output)
 	for _, file := range files {
 		target := filepath.Join(*directory, file.name)
+		_ = log.Info(fmt.Sprintf("Writing %s", target))
 		output, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
 			_, err = output.Write(file.content)
@@ -53,14 +57,15 @@ func generateTestFiles(args []string, streams Streams) int {
 			return 1
 		}
 	}
-	_, _ = fmt.Fprintf(streams.Output, "Generated test-a.boot, test-b.boot, and manual-testing.boot in %s.\n", *directory)
-	_, _ = fmt.Fprintln(streams.Output, "B changes ubq-retained.invalid, removes ubq-removed.invalid, and adds ubq-added.invalid.\nMerge manual-testing.boot after each test file is loaded and before committing.\nNo device was contacted. Generated files may contain credentials; keep them out of Git.")
+	_ = log.Info("Generated 2 test configurations and copied the management configuration unchanged.")
 	return 0
 }
 
 type testFile struct {
-	name    string
-	content []byte
+	name     string
+	content  []byte
+	mappings [][2]string
+	absent   string
 }
 
 func manualTestFiles(management []byte) ([]testFile, error) {
@@ -73,8 +78,9 @@ func manualTestFiles(management []byte) ([]testFile, error) {
 		}
 	}
 	// A redirected 'show' has no firmware footer. Preserve one when supplied, without requiring it.
-	metadata := regexp.MustCompile(`(?s)/\*\s*=== vyatta-config-version:.*?\*/|// vyos-config-version:[^\r\n]*`).Find(management)
-	render := func(entries [][2]string) []byte {
+	metadataLines := regexp.MustCompile(`(?m)^(?://[^\r\n]*(?:Warning:|vyos-config-version:|Release version:)[^\r\n]*|/\*[^\r\n]*(?:Warning:|vyatta-config-version:|Release version:)[^\r\n]*\*/)\r?$`).FindAll(management, -1)
+	metadata := bytes.Join(metadataLines, []byte("\n"))
+	render := func(name string, entries [][2]string, absent string) testFile {
 		var config strings.Builder
 		config.WriteString("system {\n    static-host-mapping {\n")
 		for _, entry := range entries {
@@ -86,11 +92,11 @@ func manualTestFiles(management []byte) ([]testFile, error) {
 			config.Write(metadata)
 			config.WriteByte('\n')
 		}
-		return []byte(config.String())
+		return testFile{name: name, content: []byte(config.String()), mappings: entries, absent: absent}
 	}
 	return []testFile{
-		{"test-a.boot", render([][2]string{{"ubq-retained.invalid", "192.0.2.10"}, {"ubq-removed.invalid", "192.0.2.20"}})},
-		{"test-b.boot", render([][2]string{{"ubq-retained.invalid", "192.0.2.11"}, {"ubq-added.invalid", "192.0.2.30"}})},
-		{"manual-testing.boot", bytes.Clone(management)},
+		render("test-a.boot", [][2]string{{"ubq-retained.invalid", "192.0.2.10"}, {"ubq-removed.invalid", "192.0.2.20"}}, "ubq-added.invalid"),
+		render("test-b.boot", [][2]string{{"ubq-retained.invalid", "192.0.2.11"}, {"ubq-added.invalid", "192.0.2.30"}}, "ubq-removed.invalid"),
+		{name: "manual-testing.boot", content: bytes.Clone(management)},
 	}, nil
 }

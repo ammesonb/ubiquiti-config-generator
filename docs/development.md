@@ -47,8 +47,6 @@ Formatting and lint rules are defined in `.golangci.yml`.
 Formatting violations cause lint failure; `make fmt` is the explicit repair command.
 `.editorconfig` and `.gitattributes` keep indentation and line endings consistent across platforms.
 
-The test harness uses pinned SSH, dotenv, and environment-tag parsing modules recorded in `go.mod` and `go.sum`.
-Endpoint environment names, defaults, and required settings are declared on struct fields with `env` tags.
 Device integration tests are explicit opt-in commands and are not part of `make check`.
 See [testing](testing.md) for endpoint settings, Docker image preparation, and test methodology.
 

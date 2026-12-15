@@ -1,4 +1,4 @@
-package vyos
+package vyatta
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,17 @@ import (
 	"github.com/ammesonb/ubiquiti-config-generator/internal/sshclient"
 	"golang.org/x/crypto/ssh"
 )
+
+func TestReadinessFailureOmitsShellDiagnostics(t *testing.T) {
+	s := newSession(nil)
+	s.shellDone = make(chan struct{})
+	s.shellErr = errors.New("sensitive device output")
+	close(s.shellDone)
+	err := stageError(deployment.StageAwaitReady, s.waitForSessionReady(context.Background(), strings.NewReader("")))
+	if !errors.Is(err, s.shellErr) || !strings.Contains(err.Error(), "shell exited") || strings.Contains(err.Error(), "sensitive") {
+		t.Fatalf("unexpected readiness failure: %v", err)
+	}
+}
 
 func TestDialCancellationDuringPreparation(t *testing.T) {
 	for _, stall := range []string{"start", "readiness"} {

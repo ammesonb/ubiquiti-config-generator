@@ -10,13 +10,16 @@ import (
 	"strings"
 
 	"github.com/ammesonb/ubiquiti-config-generator/internal/deployment"
+	"github.com/ammesonb/ubiquiti-config-generator/internal/edgeos"
 	"github.com/ammesonb/ubiquiti-config-generator/internal/logging"
 	"github.com/ammesonb/ubiquiti-config-generator/internal/vyos"
 )
 
-const usageText = `Usage: ubiquiti-config-generator deploy FILE --host HOST:PORT --user USER --identity KEY --known-hosts FILE [--confirm-timeout 5m] [--save]
-       ubiquiti-config-generator --test --merge-file MANAGEMENT --output-dir NEW_DIRECTORY
+const usageText = `Usage: ubiquiti-config-generator deploy FILE [--device TYPE] --host HOST:PORT --user USER --identity KEY --known-hosts FILE [--confirm-timeout 5m] [--save]
+       ubiquiti-config-generator --test [--device TYPE] --merge-file MANAGEMENT --host HOST:PORT --user USER --ssh-agent --known-hosts FILE
+       ubiquiti-config-generator --generate-test-files --merge-file MANAGEMENT --output-dir NEW_DIRECTORY
 
+--device selects the device type: vyos (default) or edgeos.
 Verify connectivity and intended settings on the device before accepting the changes.
 Without acceptance, the device's rollback timer remains enabled.
 --save persists the configuration only after acceptance. Interactive input is required.`
@@ -33,6 +36,9 @@ type Streams struct {
 func Run(ctx context.Context, args []string, streams Streams) int {
 	errorsLog := logging.New(streams.Error)
 	if len(args) > 0 && args[0] == "--test" {
+		args = append([]string{"deploy", "--test"}, args[1:]...)
+	}
+	if len(args) > 0 && args[0] == "--generate-test-files" {
 		return generateTestFiles(args[1:], streams)
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
@@ -55,17 +61,43 @@ func Run(ctx context.Context, args []string, streams Streams) int {
 		_ = errorsLog.Error("deployment requires an interactive terminal for confirmation")
 		return 2
 	}
-	request, connection, err := loadDeployment(options)
+	request, sshConfig, err := loadDeployment(options)
 	if err != nil {
 		_ = errorsLog.Error(err.Error())
 		return 2
 	}
-	runner := deployment.Runner{Dialer: vyos.Dialer{SSH: connection}}
+	var dialer deployment.Dialer = vyos.Dialer{SSH: sshConfig}
+	if options.Device == "edgeos" {
+		dialer = edgeos.Dialer{SSH: sshConfig}
+	}
+	log := logging.New(streams.Output)
+	verifier := accessVerifier{sshConfig: sshConfig}
+	runner := deployment.Runner{Dialer: dialer, Verify: verifier.Verify, Progress: func(stage deployment.Stage) { _ = log.Info("Deployment: " + string(stage)) }}
+	if options.Test {
+		files, err := manualTestFiles(request.MergeArtifact.Content)
+		if err != nil {
+			_ = errorsLog.Error(err.Error())
+			return 2
+		}
+		approve := approval(streams, false)
+		for _, file := range files[:2] {
+			_ = log.Info("Deploying generated " + file.name)
+			request.Artifact = deployment.Artifact{Content: file.content}
+			verifier.TestFile = file
+			outcome, err := runner.Deploy(ctx, request, approve)
+			if code := report(streams, outcome, err); code != 0 {
+				return code
+			}
+		}
+		_ = log.Info("A/B deployment checks passed: addition, change, deletion, and fresh SSH access.")
+		return 0
+	}
 	outcome, err := runner.Deploy(ctx, request, approval(streams, options.Save))
 	return report(streams, outcome, err)
 }
 
 func approval(streams Streams, save bool) deployment.Approval {
+	reader := bufio.NewReader(streams.Input)
 	return func(ctx context.Context) <-chan deployment.Decision {
 		decisions := make(chan deployment.Decision, 1)
 		policy := "**IMPORTANT**: Accepting changes will disable rollback, requires restart to revert."
@@ -92,7 +124,7 @@ func approval(streams Streams, save bool) deployment.Approval {
 		// Stdin reads cannot be canceled portably. A buffered reply lets this one-shot
 		// command exit on timeout without waiting for another line of input.
 		go func() {
-			line, err := bufio.NewReader(streams.Input).ReadString('\n')
+			line, err := reader.ReadString('\n')
 			if errors.Is(err, io.EOF) {
 				err = nil
 				line = ""

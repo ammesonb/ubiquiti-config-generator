@@ -31,6 +31,8 @@ type Outcome struct {
 // Runner orchestrates operations sequentially while monitoring the confirmation window.
 type Runner struct {
 	Dialer         Dialer
+	Verify         func(context.Context) error
+	Progress       func(Stage)
 	PollInterval   time.Duration
 	PollTimeout    time.Duration
 	CleanupTimeout time.Duration
@@ -58,6 +60,7 @@ func (r Runner) Deploy(ctx context.Context, request Request, approval Approval) 
 		return outcome, errors.New("deployment timeouts must be positive")
 	}
 	r = r.withDefaults()
+	r.progress(StageConnect)
 	session, err := r.Dialer.Dial(ctx)
 	if err != nil {
 		return outcome, stepError(StageConnect, err)
@@ -68,6 +71,7 @@ func (r Runner) Deploy(ctx context.Context, request Request, approval Approval) 
 		defer cancel()
 		err = errors.Join(err, stepError(StageCleanup, session.Close(cleanup)))
 	}()
+	r.progress(StageUpload)
 	file, err := session.Upload(ctx, request.Artifact)
 	if err != nil {
 		return outcome, stepError(StageUpload, err)
@@ -79,10 +83,12 @@ func (r Runner) Deploy(ctx context.Context, request Request, approval Approval) 
 			return outcome, stepError(StageUpload, err)
 		}
 	}
+	r.progress(StageLoad)
 	if err := session.LoadCandidate(ctx, file); err != nil {
 		return outcome, stepError(StageLoad, err)
 	}
 	if request.MergeArtifact != nil {
+		r.progress(StageMerge)
 		if err := session.MergeCandidate(ctx, mergeFile); err != nil {
 			return outcome, stepError(StageMerge, err)
 		}
@@ -90,6 +96,7 @@ func (r Runner) Deploy(ctx context.Context, request Request, approval Approval) 
 	// Start before commit and reserve time for confirmation to reduce the race with device rollback.
 	reserve := min(5*time.Second, request.ConfirmTimeout/10)
 	deadline := time.Now().Add(request.ConfirmTimeout - reserve)
+	r.progress(StageCommit)
 	if err := session.CommitConfirmed(ctx, request.ConfirmTimeout); err != nil {
 		return outcome, stepError(StageCommit, err)
 	}
@@ -99,15 +106,24 @@ func (r Runner) Deploy(ctx context.Context, request Request, approval Approval) 
 	if err := r.ensurePending(wait, session); err != nil {
 		return outcome, err
 	}
+	if r.Verify != nil {
+		r.progress(StageInspect)
+		if err := r.Verify(wait); err != nil {
+			return outcome, stepError(StageInspect, err)
+		}
+	}
+	r.progress(StageApproval)
 	if err := r.awaitApproval(wait, session, approval(wait)); err != nil {
 		return outcome, err
 	}
+	r.progress(StageConfirm)
 	if err := session.Confirm(wait); err != nil {
 		return outcome, stepError(StageConfirm, err)
 	}
 	outcome.Confirmed = true
 	cancel()
 	if request.SaveAfterConfirm {
+		r.progress(StageSave)
 		if err := session.Save(ctx); err != nil {
 			return outcome, stepError(StageSave, err)
 		}
@@ -174,4 +190,10 @@ func stepError(stage Stage, err error) error {
 		return err
 	}
 	return &StageError{Stage: stage, Err: err}
+}
+
+func (r Runner) progress(stage Stage) {
+	if r.Progress != nil {
+		r.Progress(stage)
+	}
 }

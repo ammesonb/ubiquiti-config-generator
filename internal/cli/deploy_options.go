@@ -23,6 +23,10 @@ type deployOptions struct {
 	ConfirmTimeout, ConnectTimeout, CommandTimeout    time.Duration
 	HostKeyAlgorithms                                 string
 	Save                                              bool
+	Device                                            string
+	SSHAgent                                          bool
+	AgentSocket                                       string
+	Test                                              bool
 }
 
 func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) {
@@ -34,7 +38,11 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 	}
 	host := flags.String("host", "", "required: device SSH address (host:port)")
 	user := flags.String("user", "", "required: SSH username")
-	identity := flags.String("identity", "", "required: unencrypted SSH private key file")
+	identity := flags.String("identity", "", "private key file, or public key selector with --ssh-agent")
+	device := flags.String("device", "vyos", "device type: vyos or edgeos")
+	sshAgent := flags.Bool("ssh-agent", false, "authenticate through the SSH agent (supports hardware-backed keys)")
+	agentSocket := flags.String("agent-socket", "", "SSH agent socket or Windows pipe; implies --ssh-agent")
+	test := flags.Bool("test", false, "generate and deploy A/B test configurations, merging --merge-file each time")
 	hosts := flags.String("known-hosts", "", "required: trusted SSH host keys file")
 	timeout := flags.Duration("confirm-timeout", 5*time.Minute, "verification window (whole minutes)")
 	connect := flags.Duration("connect-timeout", 30*time.Second, "SSH connection timeout")
@@ -59,7 +67,7 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 	options := deployOptions{
 		File: file, MergeFile: *mergeFile, Host: *host, User: *user, Identity: *identity, KnownHosts: *hosts,
 		ConfirmTimeout: *timeout, ConnectTimeout: *connect, CommandTimeout: *command,
-		HostKeyAlgorithms: *algorithms, Save: *save,
+		HostKeyAlgorithms: *algorithms, Save: *save, Device: *device, SSHAgent: *sshAgent || *agentSocket != "", AgentSocket: *agentSocket, Test: *test,
 	}
 	return options, options.validate()
 }
@@ -67,11 +75,31 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 func (o deployOptions) validate() error {
 	var issues []error
 	for _, field := range []struct{ name, value string }{
-		{"configuration file", o.File}, {"--host", o.Host}, {"--user", o.User},
-		{"--identity", o.Identity}, {"--known-hosts", o.KnownHosts},
+		{"--host", o.Host}, {"--user", o.User},
+		{"--known-hosts", o.KnownHosts},
 	} {
 		if strings.TrimSpace(field.value) == "" {
 			issues = append(issues, fmt.Errorf("%s is required", field.name))
+		}
+	}
+	if !o.Test && strings.TrimSpace(o.File) == "" {
+		issues = append(issues, errors.New("configuration file is required"))
+	}
+	if !o.SSHAgent && strings.TrimSpace(o.Identity) == "" {
+		issues = append(issues, errors.New("--identity is required without --ssh-agent"))
+	}
+	if o.Device != "" && o.Device != "vyos" && o.Device != "edgeos" {
+		issues = append(issues, errors.New("--device must be vyos or edgeos"))
+	}
+	if o.Test {
+		if o.File != "" {
+			issues = append(issues, errors.New("--test generates its configurations and does not accept a configuration file"))
+		}
+		if o.MergeFile == "" {
+			issues = append(issues, errors.New("--test requires --merge-file"))
+		}
+		if o.Save {
+			issues = append(issues, errors.New("--test does not save over the recovery configuration"))
 		}
 	}
 	if strings.TrimSpace(o.Host) != "" {
@@ -117,24 +145,52 @@ func (o deployOptions) validate() error {
 }
 
 func loadDeployment(options deployOptions) (deployment.Request, sshclient.Config, error) {
-	content, err := os.ReadFile(options.File)
-	if err != nil {
-		return deployment.Request{}, sshclient.Config{}, fmt.Errorf("configuration file: %w", err)
-	}
-	if len(content) == 0 {
-		return deployment.Request{}, sshclient.Config{}, errors.New("configuration file is empty")
-	}
-	key, err := os.ReadFile(options.Identity)
-	if err != nil {
-		return deployment.Request{}, sshclient.Config{}, fmt.Errorf("--identity: %w", err)
-	}
-	signer, err := ssh.ParsePrivateKey(key)
-	if err != nil {
-		var encrypted *ssh.PassphraseMissingError
-		if errors.As(err, &encrypted) {
-			return deployment.Request{}, sshclient.Config{}, errors.New("--identity is encrypted; passphrase-protected keys are not supported")
+	var content []byte
+	var err error
+	if !options.Test {
+		content, err = os.ReadFile(options.File)
+		if err != nil {
+			return deployment.Request{}, sshclient.Config{}, fmt.Errorf("configuration file: %w", err)
 		}
-		return deployment.Request{}, sshclient.Config{}, errors.New("--identity does not contain a supported SSH private key")
+		if len(content) == 0 {
+			return deployment.Request{}, sshclient.Config{}, errors.New("configuration file is empty")
+		}
+	}
+	var auth []ssh.AuthMethod
+	var agentPublicKey []byte
+	agentSocket := options.AgentSocket
+	if options.SSHAgent {
+		if agentSocket == "" {
+			agentSocket = sshclient.DefaultAgentSocket()
+		}
+		if agentSocket == "" {
+			return deployment.Request{}, sshclient.Config{}, errors.New("--ssh-agent requires SSH_AUTH_SOCK or --agent-socket")
+		}
+		if options.Identity != "" {
+			key, err := os.ReadFile(options.Identity)
+			if err != nil {
+				return deployment.Request{}, sshclient.Config{}, fmt.Errorf("--identity: %w", err)
+			}
+			public, _, _, _, err := ssh.ParseAuthorizedKey(key)
+			if err != nil {
+				return deployment.Request{}, sshclient.Config{}, errors.New("--identity must be an SSH public key when using --ssh-agent")
+			}
+			agentPublicKey = public.Marshal()
+		}
+	} else {
+		key, err := os.ReadFile(options.Identity)
+		if err != nil {
+			return deployment.Request{}, sshclient.Config{}, fmt.Errorf("--identity: %w", err)
+		}
+		signer, err := ssh.ParsePrivateKey(key)
+		if err != nil {
+			var encrypted *ssh.PassphraseMissingError
+			if errors.As(err, &encrypted) {
+				return deployment.Request{}, sshclient.Config{}, errors.New("--identity is encrypted; use --ssh-agent for passphrase-protected keys")
+			}
+			return deployment.Request{}, sshclient.Config{}, errors.New("--identity does not contain a supported SSH private key")
+		}
+		auth = []ssh.AuthMethod{ssh.PublicKeys(signer)}
 	}
 	hostKey, err := knownhosts.New(options.KnownHosts)
 	if err != nil {
@@ -165,10 +221,10 @@ func loadDeployment(options deployOptions) (deployment.Request, sshclient.Config
 		}
 		request.MergeArtifact = &deployment.Artifact{Content: content}
 	}
-	connection := sshclient.Config{
-		Address: options.Host, User: options.User, Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+	sshConfig := sshclient.Config{
+		Address: options.Host, User: options.User, Auth: auth, AgentSocket: agentSocket, AgentPublicKey: agentPublicKey,
 		HostKey: hostKey, HostKeyAlgorithms: hostKeyAlgorithms,
 		ConnectTimeout: options.ConnectTimeout, CommandTimeout: options.CommandTimeout,
 	}
-	return request, connection, nil
+	return request, sshConfig, nil
 }

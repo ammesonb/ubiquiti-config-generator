@@ -99,4 +99,18 @@ func TestDeployCommand(t *testing.T) {
 	if code != 1 || !strings.Contains(output, "deployment load failed") || strings.Contains(output, "Confirm these changes?") {
 		t.Fatalf("invalid load: %d %s", code, output)
 	}
+	management := filepath.Join(t.TempDir(), "management.boot")
+	if err := os.WriteFile(management, baseline, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var testOutput bytes.Buffer
+	args := []string{"--test", "--device", "vyos", "--merge-file", management, "--host", cfg.Address, "--user", cfg.User, "--identity", lab.identityPath, "--known-hosts", lab.knownHostsPath, "--host-key-algorithms", "ssh-ed25519", "--confirm-timeout", "1m", "--command-timeout", "1m"}
+	code = cli.Run(ctx, args, cli.Streams{Input: strings.NewReader("yes\nyes\n"), Output: &testOutput, Error: &testOutput, Interactive: true})
+	if code != 0 || !strings.Contains(testOutput.String(), "A/B deployment checks passed") {
+		t.Fatalf("manual test mode: %d %s", code, testOutput.String())
+	}
+	if savedHash(t, cfg) != saved {
+		t.Fatal("test mode changed the saved recovery configuration")
+	}
+
 }

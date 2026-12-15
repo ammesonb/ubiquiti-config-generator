@@ -239,3 +239,20 @@ func TestRunnerMergesBeforeCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestVerificationFailureLeavesDeploymentUnconfirmed(t *testing.T) {
+	s := &runnerSession{}
+	runner := testRunner(s)
+	failure := errors.New("fresh access failed")
+	runner.Verify = func(context.Context) error { return failure }
+	prompted := false
+	_, err := runner.Deploy(context.Background(), runRequest(), func(context.Context) <-chan Decision { prompted = true; return nil })
+	if !errors.Is(err, failure) || prompted {
+		t.Fatalf("err=%v prompted=%v", err, prompted)
+	}
+	for _, call := range s.calls {
+		if call == "confirm" || call == "save" {
+			t.Fatalf("unexpected %s after failed verification", call)
+		}
+	}
+}

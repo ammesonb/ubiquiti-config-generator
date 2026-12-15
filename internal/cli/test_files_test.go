@@ -49,7 +49,7 @@ func TestGenerateTestFilesCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	outputDir := filepath.Join(root, "generated")
-	args := []string{"--test", "--merge-file", baseline, "--output-dir", outputDir}
+	args := []string{"--generate-test-files", "--merge-file", baseline, "--output-dir", outputDir}
 	var output bytes.Buffer
 	streams := Streams{Output: &output, Error: &output}
 	if code := Run(context.Background(), args, streams); code != 0 {

@@ -72,6 +72,10 @@ Live device state provides the comparison baseline; repository history alone can
 - [ ] Report whether a deployment was applied, confirmed, failed, or rolled back.
 - [ ] Connect deployment outcomes to the device, deployed artifact, and source revision when available through GitHub history.
 
+#### Optional features
+
+- [ ] Provide a `VerifyAccessAfterCommit` connection setting per device to check that a fresh SSH login succeeds before confirmation.
+
 ### 3 Validate proposed configurations
 
 Features: [Static validation](features/configuration.md#static-validation) and [GitHub checks](features/github-integration.md#checks-and-review).

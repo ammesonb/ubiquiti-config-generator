@@ -2,8 +2,9 @@
 
 [Documentation](README.md) | [Development commands](development.md) | [Roadmap](roadmap.md)
 
-Use ordinary tests for application and transport logic, and a real VyOS lab for firmware behavior.
-An in-process SSH server can exercise connection handling but cannot establish how VyOS loads, commits, or restores configuration.
+Use ordinary tests for application and transport logic, and device integration tests to establish firmware behavior.
+An in-process SSH server can exercise connection handling but cannot establish how a device loads, commits, or restores configuration.
+The disposable lab uses VyOS, so its results establish behavior only for the tested firmware.
 Tests that modify device state run only on disposable Docker routers owned by the test process.
 The external-endpoint mode is read-only.
 
@@ -33,7 +34,7 @@ make test-docker
 ```
 
 The Go tests use an in-process SSH server for controlled transport responses and failures.
-They do not emulate VyOS configuration semantics.
+They do not establish device configuration semantics.
 `make test-docker` runs the same ordinary suite in Linux using the toolchain in `Dockerfile.test`.
 The Docker build context excludes local environment files and credentials.
 
@@ -111,7 +112,8 @@ Omitting `TAGS` runs all integration tests.
 `TAGS` accepts comma- or space-separated group names and runs groups matching any supplied name.
 Independent groups run in parallel using separate routers and networks.
 Stateful deployment operations remain sequential within their router, and dependent work stops when a prerequisite fails.
-The application command and GitHub App are not involved in this test layer.
+Integration tests exercise native device operations and the application deployment command.
+They do not exercise GitHub App event handling.
 
 Complete native configuration fixtures are checked in under [integration/lab](../integration/lab/).
 The harness substitutes only the temporary SSH public key and the firmware version footer produced by native `save`.
@@ -121,7 +123,8 @@ VyOS validation and rollback are executed on the router rather than reimplemente
 Recovery waits for real timer expiry; allow up to five minutes for a full run, with a ten-minute overall limit.
 
 The [native driver](../integration/lab/deploy.vbash) keeps loading, confirmed committing, confirmation, and saving separate so their effects can be observed independently.
-Native exit status alone is insufficient to establish commit success on the recorded firmware; see [device behavior and recovery](features/device-deployment.md#native-vyos-deployment-integration-tests).
+Native exit status alone is insufficient to establish commit success on the recorded firmware: a rejected commit can leave changes active and rollback armed.
+Tests inspect active configuration and pending rollback to establish the outcome.
 The test source defines scenario coverage, and the [roadmap](roadmap.md) records implementation progress.
 
 ## Verified lab baseline

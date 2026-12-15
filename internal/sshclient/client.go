@@ -16,6 +16,8 @@ type Config struct {
 	Address           string
 	User              string
 	Auth              []ssh.AuthMethod
+	AgentSocket       string
+	AgentPublicKey    []byte
 	HostKey           ssh.HostKeyCallback
 	HostKeyAlgorithms []string
 	ConnectTimeout    time.Duration
@@ -52,7 +54,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if _, _, err := net.SplitHostPort(cfg.Address); err != nil {
 		return nil, errors.New("SSH address must contain a host and port")
 	}
-	if cfg.User == "" || len(cfg.Auth) == 0 || cfg.HostKey == nil {
+	if cfg.User == "" || (len(cfg.Auth) == 0 && cfg.AgentSocket == "") || cfg.HostKey == nil {
 		return nil, errors.New("SSH user, authentication, and host key verification are required")
 	}
 	if cfg.ConnectTimeout < 0 || cfg.CommandTimeout < 0 {
@@ -61,6 +63,14 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	cfg = cfg.WithDefaults()
 	ctx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
 	defer cancel()
+	if cfg.AgentSocket != "" {
+		auth, closeAgent, err := agentAuthentication(ctx, cfg.AgentSocket, cfg.AgentPublicKey)
+		if err != nil {
+			return nil, err
+		}
+		defer closeAgent()
+		cfg.Auth = append(cfg.Auth, auth)
+	}
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", cfg.Address)
 	if err != nil {
 		return nil, operationError{"connect", err}

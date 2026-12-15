@@ -20,7 +20,8 @@ Schema support alone does not establish device compatibility; loading and commit
 
 Use definitions matching the target firmware.
 Paths must be configurable or discoverable.
-The classic CLI definition tree commonly lives under `/opt/vyatta/share/vyatta-cfg/templates`; current upstream VyOS uses `/usr/share/vyos/templates` for service-rendering templates, which serve a different purpose.
+Configuration schema definitions describe which settings the device accepts and their constraints.
+Service templates turn those settings into files used by services such as DHCP or DNS.
 XML command definitions do not imply XML deployment files.
 See the [upstream definitions](https://github.com/vyos/vyos-1x) and [template renderer](https://github.com/vyos/vyos-1x/blob/rolling/python/vyos/template.py).
 

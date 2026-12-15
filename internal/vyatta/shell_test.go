@@ -1,4 +1,4 @@
-package vyos
+package vyatta
 
 import (
 	"bytes"
@@ -36,6 +36,64 @@ func runBash(t *testing.T, script string) ([]byte, []byte) {
 	return stdout.Bytes(), stderr.Bytes()
 }
 
+func TestPreflightScriptReportsOnlyFailureMessages(t *testing.T) {
+	stdout, stderr := runBash(t, preflightScript([]preflightCheck{
+		{"echo secret >&2 && false", "can't read $HOME (100%)"},
+		{"echo private", "unexpected failure"},
+		{"exit 1", "second failure"},
+	}))
+	if string(stdout) != "can't read $HOME (100%)\nsecond failure\nUBQ_PREFLIGHT:failed\n" || len(stderr) != 0 {
+		t.Fatalf("unexpected preflight output: %q, %q", stdout, stderr)
+	}
+}
+
+func TestPreflightScriptReportsSuccess(t *testing.T) {
+	stdout, stderr := runBash(t, preflightScript([]preflightCheck{{"echo private", "unexpected failure"}}))
+	if string(stdout) != "UBQ_PREFLIGHT:passed\n" || len(stderr) != 0 {
+		t.Fatalf("unexpected preflight output: %q, %q", stdout, stderr)
+	}
+}
+
+func TestVyOSRollbackGuards(t *testing.T) {
+	for _, test := range []struct{ state, want string }{
+		{"active", "pending"}, {"inactive", "clear"}, {"failed", ""}, {"unknown", ""}, {"", ""},
+	} {
+		script := shellScript(
+			"reported="+quoteShellArgument(test.state),
+			`systemctl() { echo "$reported"; [ "$reported" = active ]; }`,
+			"(",
+			vyOSCommands.requirePendingRollback,
+			"printf pending",
+			")",
+			"(",
+			vyOSCommands.requireNoPendingRollback,
+			"printf clear",
+			")",
+			"true",
+		)
+		stdout, _ := runBash(t, script)
+		if string(stdout) != test.want {
+			t.Errorf("state %q allowed %q, want %q", test.state, stdout, test.want)
+		}
+	}
+}
+
+func TestRequiredCommandStopsScriptAndPreservesDiagnostics(t *testing.T) {
+	script := shellScript(
+		"exit() { echo overridden; }",
+		"save() { echo noise; echo diagnostic >&2; return 2; }",
+		"(",
+		requireSuccess(discardStdout("save")),
+		"echo continued",
+		")",
+		`printf '%s' "$?"`,
+	)
+	stdout, stderr := runBash(t, script)
+	if string(stdout) != "1" || string(stderr) != "diagnostic\n" {
+		t.Fatalf("unexpected failure handling: stdout %q, stderr %q", stdout, stderr)
+	}
+}
+
 func TestShellArgumentRoundTrip(t *testing.T) {
 	values := []string{
 		"", "plain", "two words", "\t\r\n", "'", "\"", "\\", "a'b\"c",
@@ -60,7 +118,7 @@ func TestShellArgumentRoundTrip(t *testing.T) {
 	var script strings.Builder
 	var expected bytes.Buffer
 	for _, value := range values {
-		script.WriteString("printf '%s\\0' " + quoteShellArgument(value) + "\n")
+		script.WriteString(shellCommand("printf '%s\\0'", value) + "\n")
 		expected.WriteString(value)
 		expected.WriteByte(0)
 	}
@@ -101,8 +159,8 @@ func TestSessionReadinessTimeout(t *testing.T) {
 	s.shellDone = make(chan struct{})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
-	err := stageError(deployment.StageAwaitReady, s.waitForSessionReady(ctx, make(chan string)))
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for session readiness") || !strings.Contains(err.Error(), "context deadline exceeded") {
+	err := stageError(deployment.StageAwaitReady, s.waitForSessionReady(ctx, strings.NewReader("")))
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "did not become ready") || !strings.Contains(err.Error(), "context deadline exceeded") {
 		t.Fatalf("readiness timeout lost its operation or cause: %v", err)
 	}
 }
