@@ -19,6 +19,26 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+func TestRefusedPTYDoesNotExecuteOrDisconnect(t *testing.T) {
+	cfg, connections := server(t, func(channel ssh.Channel, command string) {
+		if command != "next" {
+			t.Error("executed a command after its PTY request was rejected")
+		}
+		exit(channel, 0)
+	})
+	client, err := sshclient.Dial(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	if _, err := client.RunWithPTY(t.Context(), "requires-terminal"); err == nil {
+		t.Fatal("ignored refused PTY")
+	}
+	if _, err := client.Run(t.Context(), "next", nil); err != nil || connections.Load() != 1 {
+		t.Fatal("PTY refusal interrupted the shared connection")
+	}
+}
+
 func TestCallerManagedSession(t *testing.T) {
 	cfg, connections := server(t, func(channel ssh.Channel, _ string) {
 		_, _ = io.Copy(channel, channel)

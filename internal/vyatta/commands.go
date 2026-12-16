@@ -25,6 +25,7 @@ type firmwareCommands struct {
 	prepareUpload            func(content, metadata []byte) []byte
 	requireNoPendingRollback string
 	commit                   func(time.Duration) string
+	commitRequiresPTY        bool
 	requirePendingRollback   string
 	pending                  string
 	confirm                  func(string) string
@@ -54,10 +55,12 @@ func commitConfirm(timeout time.Duration) string {
 }
 
 // A failed commit can return success while leaving unapplied changes in the session.
-var verifyCandidateApplied = shellScript(
-	"cli-shell-api sessionChanged",
-	requireSuccess("[ $? -eq 1 ]"),
-)
+const verifyCandidateApplied = `cli-shell-api sessionChanged
+case $? in
+    0) printf '\nUBQ_COMMIT:unapplied\n'; builtin exit 1 ;;
+    1) ;;
+    *) builtin exit 1 ;;
+esac`
 
 const vyOSReadRollbackState = "state=$(systemctl is-active commit-confirm.timer)"
 
@@ -108,10 +111,12 @@ var edgeOSCommands = firmwareCommands{
 	preflight:                prepareEdgeOS,
 	prepareUpload:            addEdgeOSMetadata,
 	requireNoPendingRollback: requireSuccess("[ ! -e /var/run/confirm.job ]"),
+	// EdgeOS writes its confirmation prompt to /dev/tty even with a redirected answer.
+	commitRequiresPTY: true,
 	commit: func(timeout time.Duration) string {
-		return requireSuccess(discardStdout(commitConfirm(timeout) + " <<< 'y'"))
+		return requireSuccess(commitConfirm(timeout) + " <<< 'y'")
 	},
-	requirePendingRollback: shellScript(edgeOSPending, requireSuccess(`[ -n "$job" ]`), `printf '%s' "$job"`),
+	requirePendingRollback: shellScript(edgeOSPending, requireSuccess(`[ -n "$job" ]`)),
 	pending:                shellScript(edgeOSPending, `printf '%s' "$job"`),
 	confirm: func(job string) string {
 		return shellScript(

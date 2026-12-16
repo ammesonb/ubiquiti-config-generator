@@ -31,7 +31,10 @@
 // Run collects stdout and stderr separately, with each call to `Run` having isolated buffers to avoid cross-contamination.
 // Each call also starts a new session, so shell variables and working-directory changes do not carry over between calls.
 //
-// CommandTimeout limits each Run call, including opening its session, with a 30-second default.
+// Use RunWithPTY for a command that needs a controlling terminal and can finish without interactive input.
+// The terminal can combine prompts, stdout and stderr, so use Run when you need separate streams.
+//
+// CommandTimeout limits each Run or RunWithPTY call, including opening its session, with a 30-second default.
 // Choose a limit long enough for the operation to finish, especially when uploading a file or applying configuration.
 //
 // # Keeping a process running
@@ -52,7 +55,7 @@
 //   - Opening a session: the entire connection closes, interrupting every session sharing it.
 //     Reconnect before issuing further commands.
 //     (However, commands that are already in progress may still continue running)
-//   - Executing a command through Run: only that command's session closes.
+//   - Executing a command through Run or RunWithPTY: only that command's session closes.
 //     Other sessions and the shared connection remain available.
 //
 // Opening a session cannot be canceled independently, which is why canceling it affects other work on the connection.

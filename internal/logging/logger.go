@@ -39,13 +39,18 @@ func (l *Logger) Info(message string) error     { return l.write("INFO", color.F
 func (l *Logger) Warn(message string) error     { return l.write("WARN", color.FgYellow, message) }
 func (l *Logger) Error(message string) error    { return l.write("ERR", color.FgRed, message) }
 func (l *Logger) Critical(message string) error { return l.write("CRIT", color.FgHiRed, message) }
+func (l *Logger) Debug(message string) error    { return l.write("DEBUG", color.FgMagenta, message) }
 
 func (l *Logger) write(level string, attribute color.Attribute, message string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	timestamp := l.now().UTC().Format(time.RFC3339)
 	var record strings.Builder
-	for _, line := range strings.Split(strings.TrimSuffix(message, "\n"), "\n") {
+	lines := strings.Split(strings.TrimSuffix(message, "\n"), "\n")
+	if level == "DEBUG" {
+		lines = []string{strings.Join(lines, "\n    ")}
+	}
+	for _, line := range lines {
 		text := fmt.Sprintf("%s [%4s] %s", timestamp, level, line)
 		if l.color {
 			style := color.New(attribute)

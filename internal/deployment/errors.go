@@ -44,15 +44,15 @@ func (e *StageError) Error() string {
 	case StageAwaitReady:
 		message = "Configuration session did not become ready"
 	}
+	var reason FailureReason
+	if errors.As(e.Err, &reason) {
+		message += ": " + reason.Error()
+	}
 	if errors.Is(e.Err, context.DeadlineExceeded) {
 		return message + ": context deadline exceeded"
 	}
 	if errors.Is(e.Err, context.Canceled) {
 		return message + ": context canceled"
-	}
-	var reason FailureReason
-	if errors.As(e.Err, &reason) {
-		return message + ": " + reason.Error()
 	}
 	return message
 }

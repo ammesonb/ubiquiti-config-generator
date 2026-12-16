@@ -23,10 +23,21 @@ type Approval func(context.Context) <-chan Decision
 
 // Outcome records completed steps so a later failure does not hide confirmation or saving.
 type Outcome struct {
-	Applied   bool
-	Confirmed bool
-	Saved     bool
+	Applied              bool
+	Confirmed            bool
+	Saved                bool
+	RollbackAfterFailure RollbackStatus
 }
+
+// A failed commit can still change the active configuration and arm rollback.
+type RollbackStatus uint8
+
+const (
+	RollbackUnchecked RollbackStatus = iota
+	RollbackUnknown
+	RollbackPending
+	RollbackNotPending
+)
 
 // Runner orchestrates operations sequentially while monitoring the confirmation window.
 type Runner struct {
@@ -85,6 +96,17 @@ func (r Runner) Deploy(ctx context.Context, request Request, approval Approval) 
 	deadline := time.Now().Add(request.ConfirmTimeout - reserve)
 	r.progress(StageCommit)
 	if err := session.CommitConfirmed(ctx, request.ConfirmTimeout); err != nil {
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.PollTimeout)
+		pending, checkErr := session.ConfirmationPending(check)
+		cancel()
+		switch {
+		case checkErr != nil:
+			outcome.RollbackAfterFailure = RollbackUnknown
+		case pending:
+			outcome.RollbackAfterFailure = RollbackPending
+		default:
+			outcome.RollbackAfterFailure = RollbackNotPending
+		}
 		return outcome, stepError(StageCommit, err)
 	}
 	outcome.Applied = true

@@ -12,6 +12,7 @@ import (
 	"github.com/ammesonb/ubiquiti-config-generator/internal/deployment"
 	"github.com/ammesonb/ubiquiti-config-generator/internal/edgeos"
 	"github.com/ammesonb/ubiquiti-config-generator/internal/logging"
+	"github.com/ammesonb/ubiquiti-config-generator/internal/vyatta"
 	"github.com/ammesonb/ubiquiti-config-generator/internal/vyos"
 )
 
@@ -20,6 +21,7 @@ const usageText = `Usage: ubiquiti-config-generator deploy FILE [--device TYPE] 
        ubiquiti-config-generator --generate-test-files --base-file FILE --output-dir NEW_DIRECTORY
 
 --device selects the device type: vyos (default) or edgeos.
+--debug prints failed device command output to stderr, which can expose credentials and configuration.
 Verify connectivity and intended settings on the device before accepting the changes.
 Without acceptance, the device's rollback timer remains enabled.
 --save persists the configuration only after acceptance. Interactive input is required.`
@@ -71,6 +73,9 @@ func Run(ctx context.Context, args []string, streams Streams) int {
 		dialer = edgeos.Dialer{SSH: sshConfig}
 	}
 	log := logging.New(streams.Output)
+	if options.Debug {
+		_ = errorsLog.Warn("Debug output may contain credentials and complete configurations. Keep this terminal and its logs private.")
+	}
 	verifier := accessVerifier{sshConfig: sshConfig}
 	runner := deployment.Runner{Dialer: dialer, Verify: verifier.Verify, Progress: func(stage deployment.Stage) { _ = log.Info("Deployment: " + string(stage)) }}
 	if options.Test {
@@ -85,7 +90,7 @@ func Run(ctx context.Context, args []string, streams Streams) int {
 			request.Artifact = deployment.Artifact{Content: file.content}
 			verifier.TestFile = file
 			outcome, err := runner.Deploy(ctx, request, approve)
-			if code := report(streams, outcome, err); code != 0 {
+			if code := report(streams, outcome, err, options.Debug); code != 0 {
 				return code
 			}
 		}
@@ -93,7 +98,7 @@ func Run(ctx context.Context, args []string, streams Streams) int {
 		return 0
 	}
 	outcome, err := runner.Deploy(ctx, request, approval(streams, options.Save))
-	return report(streams, outcome, err)
+	return report(streams, outcome, err, options.Debug)
 }
 
 func approval(streams Streams, save bool) deployment.Approval {
@@ -139,7 +144,7 @@ func approval(streams Streams, save bool) deployment.Approval {
 	}
 }
 
-func report(streams Streams, outcome deployment.Outcome, err error) int {
+func report(streams Streams, outcome deployment.Outcome, err error, debug bool) int {
 	log := logging.New(streams.Output)
 	errorsLog := logging.New(streams.Error)
 	if outcome.Saved {
@@ -153,13 +158,30 @@ func report(streams Streams, outcome deployment.Outcome, err error) int {
 		return 0
 	}
 	_ = errorsLog.Error(err.Error())
+	if outcome.RollbackAfterFailure != deployment.RollbackUnchecked {
+		_ = errorsLog.Warn("Some changes may already be active. Check the running configuration before retrying or saving.")
+		switch outcome.RollbackAfterFailure {
+		case deployment.RollbackPending:
+			_ = errorsLog.Warn("The device reports a pending rollback. This command left it armed.")
+		case deployment.RollbackNotPending:
+			_ = errorsLog.Warn("The device reports no pending rollback. Verify recovery before proceeding.")
+		case deployment.RollbackUnknown:
+			_ = errorsLog.Warn("Could not verify whether rollback is pending. Check the device directly.")
+		}
+	}
+	var command *vyatta.CommandError
+	if debug && errors.As(err, &command) {
+		if output := command.Diagnostics(); output != "" {
+			_ = errorsLog.Debug("Device output\n" + output)
+		}
+	}
 	switch {
 	case errors.Is(err, deployment.ErrDeclined):
 		_ = errorsLog.Warn("Changes were not accepted. Automatic rollback remains enabled.")
 	case errors.Is(err, deployment.ErrConfirmationEnded):
 		_ = errorsLog.Warn("Confirmation is no longer pending. Inspect the device to determine its current configuration.")
 	}
-	if !outcome.Confirmed {
+	if !outcome.Confirmed && outcome.RollbackAfterFailure == deployment.RollbackUnchecked {
 		_ = errorsLog.Warn("This command did not confirm the changes. Inspect device state before retrying; rollback may still be pending.")
 	}
 	return 1

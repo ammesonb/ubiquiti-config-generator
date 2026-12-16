@@ -78,11 +78,11 @@ func TestRunnerSteps(t *testing.T) {
 		want       []string
 		outcome    Outcome
 	}{
-		{"save", "", true, []string{"upload", "load", "commit", "pending", "pending", "confirm", "save", "close"}, Outcome{true, true, true}},
-		{"no save", "", false, []string{"upload", "load", "commit", "pending", "pending", "confirm", "close"}, Outcome{true, true, false}},
+		{"save", "", true, []string{"upload", "load", "commit", "pending", "pending", "confirm", "save", "close"}, Outcome{Applied: true, Confirmed: true, Saved: true}},
+		{"no save", "", false, []string{"upload", "load", "commit", "pending", "pending", "confirm", "close"}, Outcome{Applied: true, Confirmed: true}},
 		{"upload", "upload", true, []string{"upload", "close"}, Outcome{}},
 		{"load", "load", true, []string{"upload", "load", "close"}, Outcome{}},
-		{"commit", "commit", true, []string{"upload", "load", "commit", "close"}, Outcome{}},
+		{"commit", "commit", true, []string{"upload", "load", "commit", "pending", "close"}, Outcome{RollbackAfterFailure: RollbackPending}},
 		{"inspect", "pending", true, []string{"upload", "load", "commit", "pending", "close"}, Outcome{Applied: true}},
 		{"confirm", "confirm", true, []string{"upload", "load", "commit", "pending", "pending", "confirm", "close"}, Outcome{Applied: true}},
 		{"save fails", "save", true, []string{"upload", "load", "commit", "pending", "pending", "confirm", "save", "close"}, Outcome{Applied: true, Confirmed: true}},
@@ -112,6 +112,26 @@ func TestRunnerSteps(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestFailedCommitChecksRollbackWithoutConfirming(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want RollbackStatus
+	}{{nil, RollbackNotPending}, {context.DeadlineExceeded, RollbackUnknown}} {
+		failure := errors.New("commit rejected")
+		s := &runnerSession{fail: "commit", failure: failure, pending: func(ctx context.Context) (bool, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				t.Fatal("unbounded rollback check")
+			}
+			return false, tc.err
+		}}
+		r := testRunner(s)
+		got, err := r.Deploy(t.Context(), runRequest(), readyDecision(Decision{Accepted: true}))
+		if !errors.Is(err, failure) || got.RollbackAfterFailure != tc.want || !reflect.DeepEqual(s.calls, []string{"upload", "load", "commit", "pending", "close"}) {
+			t.Fatalf("outcome=%+v calls=%v err=%v", got, s.calls, err)
+		}
+	}
 }
 
 func TestRunnerInterruptsApproval(t *testing.T) {

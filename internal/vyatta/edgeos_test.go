@@ -2,6 +2,7 @@ package vyatta
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,30 @@ import (
 	"github.com/ammesonb/ubiquiti-config-generator/internal/deployment"
 	"github.com/ammesonb/ubiquiti-config-generator/internal/sshclient"
 )
+
+func TestCommitTimeoutCheckpoints(t *testing.T) {
+	output := "private diagnostics\r\n"
+	for _, tc := range []struct{ marker, want string }{
+		{"", "no configuration session checkpoint"},
+		{sessionReady, "checking for an existing rollback"},
+		{rollbackClear, "waiting for commit-confirm"},
+		{commitReturned, "checking for unapplied changes"},
+		{candidateApplied, "checking that rollback is pending"},
+		{rollbackVerified, "waiting for the SSH command"},
+	} {
+		output += tc.marker + "\r\nprivate diagnostic\r\n"
+		client := &edgeOSTransport{result: sshclient.Result{Stdout: []byte(output)}, err: context.DeadlineExceeded}
+		s := newEdgeOSSession(client)
+		s.staged = true
+		err := s.CommitConfirmed(t.Context(), time.Minute)
+		requireStage(t, err, deployment.StageCommit)
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.want) ||
+			!strings.Contains(err.Error(), "context deadline exceeded") || strings.Contains(err.Error(), "private") {
+			t.Fatalf("after %q: %v", tc.marker, err)
+		}
+		requireStage(t, s.Confirm(t.Context()), deployment.StageConfirm)
+	}
+}
 
 type edgeOSTransport struct {
 	script string
@@ -26,14 +51,20 @@ func (f *edgeOSTransport) Run(_ context.Context, command string, input []byte) (
 }
 func (f *edgeOSTransport) Close() error { return nil }
 
+func (f *edgeOSTransport) RunWithPTY(ctx context.Context, command string) (sshclient.Result, error) {
+	return f.Run(ctx, command, []byte(command))
+}
+
+var successfulCommit = strings.Join(checkpoints, "\r\n") + "\r\nUBQ_ROLLBACK_JOB:42\r\n"
+
 func TestNativeCommitUsesFirmwareCommand(t *testing.T) {
-	transport := &edgeOSTransport{result: sshclient.Result{Stdout: []byte("42")}}
+	transport := &edgeOSTransport{result: sshclient.Result{Stdout: []byte("Proceed? [yes]\r\n" + successfulCommit)}}
 	s := newEdgeOSSession(transport)
 	s.staged = true
 	if err := s.CommitConfirmed(context.Background(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(transport.script, "commit-confirm 1") || strings.Contains(transport.script, "--action=commit-confirm") || strings.Contains(transport.script, "commit >/dev/null") {
+	if !strings.HasPrefix(transport.script, "/bin/bash -c ") || !strings.Contains(transport.script, "commit-confirm 1") || strings.Contains(transport.script, "--action=commit-confirm") || strings.Contains(transport.script, "commit >/dev/null") {
 		t.Fatal("bypassed native commit-confirm")
 	}
 	if s.rollbackJob != "42" {
@@ -44,6 +75,29 @@ func TestNativeCommitUsesFirmwareCommand(t *testing.T) {
 		t.Fatal("accepted unrelated confirmation job")
 	}
 }
+
+func TestCommitRejectsContradictoryReports(t *testing.T) {
+	for _, tc := range []struct{ output, stderr, reason string }{
+		{"Commit failed\r\n" + successfulCommit, "", "device reported a failed commit"},
+		{successfulCommit, "Commit failed\n", "device reported a failed commit"},
+		{"UBQ_COMMIT:unapplied\r\n", "", "changes remain unapplied"},
+		{sessionReady + "\n" + successfulCommit, "", "unexpected commit checkpoint"},
+		{"UBQ_COMMIT:unknown\n" + successfulCommit, "", "unrecognized commit checkpoint"},
+		{strings.Replace(successfulCommit, commitReturned, "", 1), "", "unexpected commit checkpoint"},
+		{"", "", "incomplete commit verification"},
+		{strings.Replace(successfulCommit, "42", "0", 1), "", "invalid rollback job"},
+		{successfulCommit + "UBQ_ROLLBACK_JOB:43\n", "", "invalid rollback job"},
+	} {
+		s := newEdgeOSSession(&edgeOSTransport{result: sshclient.Result{Stdout: []byte(tc.output), Stderr: []byte(tc.stderr)}})
+		s.staged = true
+		err := s.CommitConfirmed(t.Context(), time.Minute)
+		if err == nil || !strings.Contains(err.Error(), tc.reason) {
+			t.Fatalf("expected %q, got %v", tc.reason, err)
+		}
+		requireStage(t, s.Confirm(t.Context()), deployment.StageConfirm)
+		requireStage(t, s.Save(t.Context()), deployment.StageSave)
+	}
+}
 func newEdgeOSSession(client transport) *session {
 	s := newSession(client)
 	s.commands = edgeOSCommands
@@ -51,7 +105,7 @@ func newEdgeOSSession(client transport) *session {
 }
 
 func TestFailurePreventsConfirmationAndSave(t *testing.T) {
-	for _, result := range []sshclient.Result{{}, {Stdout: []byte("garbage")}} {
+	for _, result := range []sshclient.Result{{}, {Stdout: []byte("42")}, {Stdout: []byte("UBQ_ROLLBACK_JOB:abc\r\n")}, {Stdout: []byte("UBQ_ROLLBACK_JOB:42\r\nerror")}} {
 		transport := &edgeOSTransport{result: result}
 		s := newEdgeOSSession(transport)
 		s.staged = true

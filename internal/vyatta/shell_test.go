@@ -54,6 +54,40 @@ func TestPreflightScriptReportsSuccess(t *testing.T) {
 	}
 }
 
+func TestEdgeOSCommitCheckpoints(t *testing.T) {
+	s := newEdgeOSSession(&edgeOSTransport{})
+	s.commands.loadCommandDefinitions = ""
+	s.commands.requireNoPendingRollback = "true"
+	s.commands.requirePendingRollback = "job=42"
+	script := shellScript(
+		`cli-shell-api() { [ "$1" != sessionChanged ]; }`,
+		`commit-confirm() { read -r answer && [ "$answer" = y ] && echo "native output"; }`,
+		s.commitScript(time.Minute),
+	)
+	stdout, _ := runBash(t, shellCommand("/bin/bash -c", script))
+	want := strings.Join([]string{sessionReady, rollbackClear, "native output", commitReturned, candidateApplied, rollbackVerified, "UBQ_ROLLBACK_JOB:42"}, " ")
+	if strings.Join(strings.Fields(string(stdout)), " ") != want {
+		t.Fatalf("unexpected commit output %q", stdout)
+	}
+}
+
+func TestCandidateStatusRequiresExplicitCleanResult(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{
+		{"0", "UBQ_COMMIT:unapplied"},
+		{"1", "verified"},
+		{"2", ""},
+		{"127", ""},
+	} {
+		stdout, _ := runBash(t, shellScript(
+			"cli-shell-api() { return "+tc.status+"; }",
+			"(", verifyCandidateApplied, "echo verified", ")", "true",
+		))
+		if got := strings.TrimSpace(string(stdout)); got != tc.want {
+			t.Fatalf("sessionChanged returned %s, got %q", tc.status, got)
+		}
+	}
+}
+
 func TestVyOSRollbackGuards(t *testing.T) {
 	for _, test := range []struct{ state, want string }{
 		{"active", "pending"}, {"inactive", "clear"}, {"failed", ""}, {"unknown", ""}, {"", ""},

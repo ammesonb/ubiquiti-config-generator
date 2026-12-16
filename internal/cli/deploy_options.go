@@ -27,6 +27,7 @@ type deployOptions struct {
 	SSHAgent                                         bool
 	AgentSocket                                      string
 	Test                                             bool
+	Debug                                            bool
 }
 
 func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) {
@@ -43,6 +44,7 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 	sshAgent := flags.Bool("ssh-agent", false, "authenticate through the SSH agent (supports hardware-backed keys)")
 	agentSocket := flags.String("agent-socket", "", "SSH agent socket or Windows pipe; implies --ssh-agent")
 	test := flags.Bool("test", false, "generate and deploy two complete configurations from --base-file")
+	debug := flags.Bool("debug", false, "print failed device command output to stderr (may expose credentials)")
 	hosts := flags.String("known-hosts", "", "required: trusted SSH host keys file")
 	timeout := flags.Duration("confirm-timeout", 5*time.Minute, "verification window (whole minutes)")
 	connect := flags.Duration("connect-timeout", 30*time.Second, "SSH connection timeout")
@@ -67,7 +69,7 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 	options := deployOptions{
 		File: file, BaseFile: *baseFile, Host: *host, User: *user, Identity: *identity, KnownHosts: *hosts,
 		ConfirmTimeout: *timeout, ConnectTimeout: *connect, CommandTimeout: *command,
-		HostKeyAlgorithms: *algorithms, Save: *save, Device: *device, SSHAgent: *sshAgent || *agentSocket != "", AgentSocket: *agentSocket, Test: *test,
+		HostKeyAlgorithms: *algorithms, Save: *save, Device: *device, SSHAgent: *sshAgent || *agentSocket != "", AgentSocket: *agentSocket, Test: *test, Debug: *debug,
 	}
 	return options, options.validate()
 }

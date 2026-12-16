@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/ammesonb/ubiquiti-config-generator/internal/deployment"
+	"github.com/ammesonb/ubiquiti-config-generator/internal/sshclient"
+	"github.com/ammesonb/ubiquiti-config-generator/internal/vyatta"
 )
 
 func TestPreflight(t *testing.T) {
@@ -62,8 +64,29 @@ func TestApprovalReturnsWhileInputBlocked(t *testing.T) {
 func TestReportDoesNotExposeDeviceOutput(t *testing.T) {
 	var output bytes.Buffer
 	err := &deployment.StageError{Stage: deployment.StageCommit, Err: errors.New("secret config")}
-	if report(Streams{Output: &output, Error: &output}, deployment.Outcome{}, err) != 1 || strings.Contains(output.String(), "secret config") {
+	if report(Streams{Output: &output, Error: &output}, deployment.Outcome{}, err, false) != 1 || strings.Contains(output.String(), "secret config") {
 		t.Fatal(output.String())
+	}
+}
+
+func TestPartialCommitDiagnostics(t *testing.T) {
+	raw := "/etc/bash_completion.d/vyatta-cfg: line 941: bind: warning: line editing not enabled\r\n\r\n" +
+		"UBQ_COMMIT:session_ready\r\n\r\nUBQ_COMMIT:rollback_clear\r\n" +
+		"Type 'confirm' to stop reboot\r\n\r\n[ interfaces ethernet eth2 ]\r\n  Can not delete eth2\r\n\r\n" +
+		"Commit failed\r\nUBQ_COMMIT:command_returned\r\nUBQ_COMMIT:unapplied\r\n"
+	err := &deployment.StageError{Stage: deployment.StageCommit, Err: &vyatta.CommandError{Result: sshclient.Result{Stdout: []byte(raw)}, Err: deployment.FailureReason("configuration changes remain unapplied")}}
+	for status, want := range map[deployment.RollbackStatus]string{
+		deployment.RollbackPending:    "reports a pending rollback",
+		deployment.RollbackNotPending: "reports no pending rollback",
+		deployment.RollbackUnknown:    "Could not verify whether rollback is pending",
+	} {
+		var output bytes.Buffer
+		report(Streams{Output: io.Discard, Error: &output}, deployment.Outcome{RollbackAfterFailure: status}, err, true)
+		got := output.String()
+		if !strings.Contains(got, want) || !strings.Contains(got, "Some changes may already be active") || strings.Count(got, "[DEBUG]") != 1 ||
+			!strings.HasSuffix(got, "[DEBUG] Device output\n    Type 'confirm' to stop reboot\n    \n    [ interfaces ethernet eth2 ]\n      Can not delete eth2\n    \n    Commit failed\n") {
+			t.Fatalf("unexpected diagnostics %q", got)
+		}
 	}
 }
 
@@ -80,7 +103,7 @@ func TestApprovalDoesNotReadWhenPromptFails(t *testing.T) {
 func TestReportRetainsCleanupFailure(t *testing.T) {
 	var output bytes.Buffer
 	err := errors.Join(&deployment.StageError{Stage: deployment.StageApproval, Err: deployment.ErrDeclined}, &deployment.StageError{Stage: deployment.StageCleanup, Err: errors.New("secret")})
-	report(Streams{Output: &output, Error: &output}, deployment.Outcome{Applied: true}, err)
+	report(Streams{Output: &output, Error: &output}, deployment.Outcome{Applied: true}, err, false)
 	if !strings.Contains(output.String(), "cleanup failed") || strings.Contains(output.String(), "secret") {
 		t.Fatal(output.String())
 	}

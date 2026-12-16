@@ -63,7 +63,36 @@ func TestEdgeOSTestCommand(t *testing.T) {
 	}
 }
 
+func TestCommitTimeoutDiagnostics(t *testing.T) {
+	for _, debug := range []bool{false, true} {
+		address, key, hosts, state := edgeOSTestServer(t, false)
+		state.mu.Lock()
+		state.stallCommit = true
+		state.mu.Unlock()
+		file := filepath.Join(t.TempDir(), "access.boot")
+		if err := os.WriteFile(file, []byte("system { host-name baseline }"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"--test", "--base-file", file, "--device", "edgeos", "--host", address, "--user", "test", "--identity", key, "--known-hosts", hosts, "--command-timeout", "500ms"}
+		if debug {
+			args = append(args, "--debug")
+		}
+		var output, diagnostics bytes.Buffer
+		code := Run(t.Context(), args, Streams{Input: strings.NewReader("yes\n"), Output: &output, Error: &diagnostics, Interactive: true})
+		got := diagnostics.String()
+		if code != 1 || !strings.Contains(got, "waiting for commit-confirm") || !strings.Contains(got, "context deadline exceeded") {
+			t.Fatalf("unexpected diagnostics: %s", got)
+		}
+		for _, want := range []string{"private prompt", "private diagnostic", "may contain credentials", `\x1b`} {
+			if strings.Contains(got, want) != debug || strings.Contains(output.String(), want) || strings.Contains(got, "\x1b") {
+				t.Fatalf("unexpected debug output: %s", got)
+			}
+		}
+	}
+}
+
 type edgeOSTestState struct {
+	stallCommit                                      bool
 	mu                                               sync.Mutex
 	active                                           string
 	pending                                          bool
@@ -145,7 +174,13 @@ func edgeOSTestServer(t *testing.T, failLoad bool) (string, string, string, *edg
 					go func() {
 						defer handlers.Done()
 						defer func() { _ = channel.Close() }()
+						var terminal bool
 						for request := range requests {
+							if request.Type == "pty-req" {
+								terminal = true
+								_ = request.Reply(true, nil)
+								continue
+							}
 							if request.Type != "exec" {
 								_ = request.Reply(false, nil)
 								continue
@@ -155,6 +190,10 @@ func edgeOSTestServer(t *testing.T, failLoad bool) (string, string, string, *edg
 								return
 							}
 							_ = request.Reply(true, nil)
+							if terminal != strings.Contains(payload.Command, "\ncommit-confirm ") {
+								t.Error("expected a PTY only for EdgeOS commit-confirm")
+								return
+							}
 							if strings.HasPrefix(payload.Command, "/bin/vbash -c") {
 								_, _ = io.WriteString(channel, "UBQ_READY:123\n")
 								_, _ = io.Copy(io.Discard, channel)
@@ -166,6 +205,13 @@ func edgeOSTestServer(t *testing.T, failLoad bool) (string, string, string, *edg
 								return
 							}
 							script := string(input)
+							if terminal {
+								if len(input) != 0 || !strings.HasPrefix(payload.Command, "/bin/bash -c ") {
+									t.Error("expected the commit script in the exec request")
+									return
+								}
+								script = payload.Command
+							}
 							status := uint32(0)
 							var output string
 							state.mu.Lock()
@@ -201,13 +247,22 @@ func edgeOSTestServer(t *testing.T, failLoad bool) (string, string, string, *edg
 									status = 1
 								}
 							case strings.Contains(script, "\ncommit-confirm "):
-								if !loaded || candidate == "" {
+								if state.stallCommit {
+									state.mu.Unlock()
+									_, _ = io.WriteString(channel, "UBQ_COMMIT:session_ready\r\nUBQ_COMMIT:rollback_clear\r\nprivate prompt\x1b[2J")
+									_, _ = io.WriteString(channel.Stderr(), "private diagnostic")
+									for req := range requests {
+										_ = req.Reply(false, nil)
+									}
+									return
+								}
+								if !terminal || !loaded || candidate == "" {
 									status = 1
 								} else {
 									state.commits++
 									state.active = candidate
 									state.pending = true
-									output = "42"
+									output = "UBQ_COMMIT:session_ready\r\nUBQ_COMMIT:rollback_clear\r\nProceed? [yes]\r\nUBQ_COMMIT:command_returned\r\nUBQ_COMMIT:candidate_applied\r\nUBQ_COMMIT:rollback_verified\r\nUBQ_ROLLBACK_JOB:42\r\n"
 								}
 							case strings.Contains(script, "\nconfirm >/dev/null"):
 								state.confirms++

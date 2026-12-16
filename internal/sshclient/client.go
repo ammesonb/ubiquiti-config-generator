@@ -96,6 +96,16 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 
 // Run executes an independent command and collects its output, including output produced before failure.
 func (c *Client) Run(ctx context.Context, command string, input []byte) (Result, error) {
+	return c.run(ctx, command, input, false)
+}
+
+// RunWithPTY gives a command a controlling terminal. Terminal output can include
+// prompts and diagnostics from both streams, even when the command redirects stdout.
+func (c *Client) RunWithPTY(ctx context.Context, command string) (Result, error) {
+	return c.run(ctx, command, nil, true)
+}
+
+func (c *Client) run(ctx context.Context, command string, input []byte, terminal bool) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.commandTimeout)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -108,6 +118,11 @@ func (c *Client) Run(ctx context.Context, command string, input []byte) (Result,
 	defer func() { _ = session.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = session.Close() })
 	defer stop()
+	if terminal {
+		if err := session.RequestPty("dumb", 24, 80, ssh.TerminalModes{ssh.ECHO: 0}); err != nil {
+			return Result{}, commandError(ctx, err)
+		}
+	}
 	var stdout, stderr bytes.Buffer
 	session.Stdin = bytes.NewReader(input)
 	session.Stdout, session.Stderr = &stdout, &stderr

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ var _ deployment.Session = (*session)(nil)
 
 type transport interface {
 	Run(context.Context, string, []byte) (sshclient.Result, error)
+	RunWithPTY(context.Context, string) (sshclient.Result, error)
 	Close() error
 }
 
@@ -100,21 +100,8 @@ func (s *session) CommitConfirmed(ctx context.Context, timeout time.Duration) er
 		return stageError(deployment.StageCommit, errors.New("no successfully staged candidate"))
 	}
 	s.staged, s.committed, s.confirmed = false, false, false
-	result, err := s.run(ctx, deployment.StageCommit, s.withConfigurationSession(
-		s.commands.requireNoPendingRollback,
-		s.commands.commit(timeout),
-		verifyCandidateApplied,
-		s.commands.requirePendingRollback,
-	))
-	if err == nil && s.commands.jobIdentity {
-		job := strings.TrimSpace(string(result.Stdout))
-		if !regexp.MustCompile(`^[0-9]+$`).MatchString(job) {
-			err = stageError(deployment.StageCommit, errors.New("invalid confirmation status"))
-		} else {
-			s.rollbackJob = job
-		}
-	}
-
+	s.rollbackJob = ""
+	_, err := s.run(ctx, deployment.StageCommit, s.commitScript(timeout))
 	s.committed = err == nil
 	return err
 }
@@ -140,8 +127,11 @@ func (s *session) ConfirmationPending(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	job := strings.TrimSpace(string(result.Stdout))
-	if job == "" || job == "clear" {
+	if (s.commands.jobIdentity && job == "") || (!s.commands.jobIdentity && job == "clear") {
 		return false, nil
+	}
+	if s.commands.jobIdentity && !validJobID.MatchString(job) {
+		return false, stageError(deployment.StageInspect, errors.New("invalid rollback job ID"))
 	}
 	if s.commands.jobIdentity && s.rollbackJob != "" && job != s.rollbackJob {
 		return false, stageError(deployment.StageInspect, errors.New("rollback job changed outside this deployment"))
@@ -248,7 +238,22 @@ func (s *session) execute(ctx context.Context, stage deployment.Stage, command s
 		default:
 		}
 	}
-	result, err := s.client.Run(ctx, command, input)
+	var result sshclient.Result
+	var err error
+	if stage == deployment.StageCommit && s.commands.commitRequiresPTY {
+		// Keep the script out of terminal input so prompts cannot consume shell commands.
+		result, err = s.client.RunWithPTY(ctx, shellCommand("/bin/bash -c", string(input)))
+	} else {
+		result, err = s.client.Run(ctx, command, input)
+	}
+	if stage == deployment.StageCommit {
+		job, reason := checkCommit(result, err, s.commands.jobIdentity)
+		if reason != "" {
+			err = errors.Join(reason, err)
+		} else {
+			s.rollbackJob = job
+		}
+	}
 	if err != nil {
 		err = &CommandError{Result: result, Err: err}
 	}

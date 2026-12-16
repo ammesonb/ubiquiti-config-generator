@@ -28,6 +28,10 @@ func (f *fakeTransport) Run(_ context.Context, _ string, input []byte) (sshclien
 
 func (f *fakeTransport) Close() error { f.closes++; return nil }
 
+func (f *fakeTransport) RunWithPTY(ctx context.Context, command string) (sshclient.Result, error) {
+	return f.Run(ctx, command, nil)
+}
+
 func requireStage(t *testing.T, err error, expected deployment.Stage) {
 	t.Helper()
 	var stage *deployment.StageError
@@ -140,7 +144,7 @@ func TestStandaloneMerge(t *testing.T) {
 	if !strings.Contains(string(client.input), "merge '"+string(file)+"'") || !strings.Contains(string(client.input), s.commands.requireNoPendingRollback) {
 		t.Fatal("expected a guarded merge of the uploaded file")
 	}
-	client.result.Stdout = []byte("42")
+	client.result.Stdout = []byte(successfulCommit)
 	if err := s.CommitConfirmed(ctx, time.Minute); err != nil {
 		t.Fatal(err)
 	}
