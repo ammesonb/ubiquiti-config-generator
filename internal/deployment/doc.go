@@ -33,14 +33,15 @@
 //
 // The file must already be in the device's configuration format, including required firmware metadata.
 // Upload sends it unchanged to a private temporary file, returning a RemoteFile handle for later reference.
-// Pass the file reference returned by Upload to LoadCandidate in the same deployment session.
-// This links loading to a completed upload and ensures the session can remove its temporary files afterward.
+// Pass the file reference returned by Upload to either LoadCandidate or MergeCandidate in the same deployment session.
+// This links staging to a completed upload and ensures the session can remove its temporary files afterward.
 // References from another session and incomplete uploads are rejected.
 //
 // IMPORTANT:
 // LoadCandidate fully replaces the staged configuration with the uploaded file, which can delete settings absent from the new version!
+// To retain settings omitted from a partial file, use MergeCandidate instead in a fresh session.
 //
-// Call CommitConfirmed after loading succeeds, using the same session so it applies the configuration just loaded.
+// Call CommitConfirmed after staging succeeds, using the same session so it applies the changes you staged.
 // Wait for each step to finish before starting the next, and avoid concurrent configuration changes on the device during verification.
 //
 // # Checking and accepting changes

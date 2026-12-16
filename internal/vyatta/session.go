@@ -26,7 +26,7 @@ type session struct {
 	commands                firmwareCommands
 	id                      string
 	files                   map[deployment.RemoteFile]bool
-	loaded                  bool
+	staged                  bool
 	committed               bool
 	confirmed               bool
 	closed                  bool
@@ -44,7 +44,7 @@ func (s *session) directory() string { return "/tmp/" + s.id }
 
 // Upload stores a private configuration file, adding firmware metadata when required and absent.
 func (s *session) Upload(ctx context.Context, artifact deployment.Artifact) (deployment.RemoteFile, error) {
-	s.loaded = false
+	s.staged = false
 	if s.closed {
 		return "", stageError(deployment.StageUpload, errors.New("session is closed"))
 	}
@@ -65,33 +65,29 @@ func (s *session) Upload(ctx context.Context, artifact deployment.Artifact) (dep
 
 // LoadCandidate replaces staged settings with the uploaded file without changing the running configuration.
 func (s *session) LoadCandidate(ctx context.Context, file deployment.RemoteFile) error {
-	s.loaded, s.committed, s.confirmed = false, false, false
-	if !s.files[file] {
-		return stageError(deployment.StageLoad, errors.New("file was not uploaded by this session"))
-	}
-	_, err := s.run(ctx, deployment.StageLoad, s.withConfigurationSession(
-		s.commands.requireNoPendingRollback,
-		requireSuccess(shellCommand("load", string(file))),
-	))
-	s.loaded = err == nil
-	return err
+	return s.stageCandidate(ctx, file, deployment.StageLoad, "load")
 }
 
-// MergeCandidate adds the uploaded settings to the loaded candidate before committing.
+// MergeCandidate stages incremental changes while retaining settings omitted from the file.
 func (s *session) MergeCandidate(ctx context.Context, file deployment.RemoteFile) error {
-	loaded := s.loaded
-	s.loaded, s.committed, s.confirmed = false, false, false
-	if !loaded {
-		return stageError(deployment.StageMerge, errors.New("no successfully loaded candidate"))
-	}
+	return s.stageCandidate(ctx, file, deployment.StageMerge, "merge")
+}
+
+func (s *session) stageCandidate(ctx context.Context, file deployment.RemoteFile, stage deployment.Stage, command string) error {
+	s.staged, s.committed, s.confirmed = false, false, false
 	if !s.files[file] {
-		return stageError(deployment.StageMerge, errors.New("file was not uploaded by this session"))
+		return stageError(stage, errors.New("file was not uploaded by this session"))
 	}
-	_, err := s.run(ctx, deployment.StageMerge, s.withConfigurationSession(
+	if stage == deployment.StageMerge {
+		if err := s.checkPrerequisites(ctx, mergeChecks); err != nil {
+			return err
+		}
+	}
+	_, err := s.run(ctx, stage, s.withConfigurationSession(
 		s.commands.requireNoPendingRollback,
-		requireSuccess(shellCommand("merge", string(file))),
+		requireSuccess(shellCommand(command, string(file))),
 	))
-	s.loaded = err == nil
+	s.staged = err == nil
 	return err
 }
 
@@ -100,10 +96,10 @@ func (s *session) CommitConfirmed(ctx context.Context, timeout time.Duration) er
 	if timeout < time.Minute || timeout%time.Minute != 0 {
 		return stageError(deployment.StageCommit, errors.New("confirmation timeout must be a positive whole number of minutes"))
 	}
-	if !s.loaded {
-		return stageError(deployment.StageCommit, errors.New("no successfully loaded candidate"))
+	if !s.staged {
+		return stageError(deployment.StageCommit, errors.New("no successfully staged candidate"))
 	}
-	s.loaded, s.committed, s.confirmed = false, false, false
+	s.staged, s.committed, s.confirmed = false, false, false
 	result, err := s.run(ctx, deployment.StageCommit, s.withConfigurationSession(
 		s.commands.requireNoPendingRollback,
 		s.commands.commit(timeout),

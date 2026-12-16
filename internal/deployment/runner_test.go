@@ -213,33 +213,6 @@ func TestRunnerPreservesCleanupFailure(t *testing.T) {
 	}
 }
 
-func TestRunnerMergesBeforeCommit(t *testing.T) {
-	for _, fail := range []string{"", "merge"} {
-		t.Run(fail, func(t *testing.T) {
-			cause := errors.New("merge failed")
-			s := &runnerSession{fail: fail, failure: cause}
-			r := testRunner(s)
-			r.PollInterval = time.Hour
-			request := runRequest()
-			request.MergeArtifact = &Artifact{Content: []byte("management")}
-			_, err := r.Deploy(context.Background(), request, readyDecision(Decision{Accepted: true}))
-			want := []string{"upload", "upload", "load", "merge"}
-			if fail == "" {
-				want = append(want, "commit", "pending", "pending", "confirm", "save")
-				if err != nil {
-					t.Fatal(err)
-				}
-			} else if !errors.Is(err, cause) {
-				t.Fatal(err)
-			}
-			want = append(want, "close")
-			if !reflect.DeepEqual(s.calls, want) {
-				t.Fatalf("calls=%v want=%v", s.calls, want)
-			}
-		})
-	}
-}
-
 func TestVerificationFailureLeavesDeploymentUnconfirmed(t *testing.T) {
 	s := &runnerSession{}
 	runner := testRunner(s)

@@ -19,11 +19,12 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func TestGeneratedFilesLoadAndMerge(t *testing.T) {
+func TestGeneratedConfigurationLoads(t *testing.T) {
 	requireTestTags(t, "deploy")
 	if !*dockerLab {
 		t.Skip("disposable lab only")
 	}
+	t.Parallel()
 	lab := provisionDockerLab(t)
 	cfg := lab.config
 	ctx := context.Background()
@@ -46,7 +47,7 @@ func TestGeneratedFilesLoadAndMerge(t *testing.T) {
 	}
 	generated := filepath.Join(directory, "generated")
 	var output bytes.Buffer
-	if code := cli.Run(ctx, []string{"--generate-test-files", "--merge-file", management, "--output-dir", generated}, cli.Streams{Output: &output, Error: &output}); code != 0 {
+	if code := cli.Run(ctx, []string{"--generate-test-files", "--base-file", management, "--output-dir", generated}, cli.Streams{Output: &output, Error: &output}); code != 0 {
 		t.Fatal(output.String())
 	}
 	testConfig, err := os.ReadFile(filepath.Join(generated, "test-a.boot"))
@@ -58,10 +59,6 @@ func TestGeneratedFilesLoadAndMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mergeFile, err := s.Upload(ctx, deployment.Artifact{Content: base})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := s.LoadCandidate(ctx, file); err != nil {
 		var command *vyos.CommandError
 		if errors.As(err, &command) {
@@ -69,12 +66,4 @@ func TestGeneratedFilesLoadAndMerge(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	if err := s.MergeCandidate(ctx, mergeFile); err != nil {
-		var command *vyos.CommandError
-		if errors.As(err, &command) {
-			t.Fatalf("synthetic fixture merge: %s %s", command.Result.Stdout, command.Result.Stderr)
-		}
-		t.Fatal(err)
-	}
-
 }

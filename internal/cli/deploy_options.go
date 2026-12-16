@@ -19,14 +19,14 @@ import (
 )
 
 type deployOptions struct {
-	File, MergeFile, Host, User, Identity, KnownHosts string
-	ConfirmTimeout, ConnectTimeout, CommandTimeout    time.Duration
-	HostKeyAlgorithms                                 string
-	Save                                              bool
-	Device                                            string
-	SSHAgent                                          bool
-	AgentSocket                                       string
-	Test                                              bool
+	File, BaseFile, Host, User, Identity, KnownHosts string
+	ConfirmTimeout, ConnectTimeout, CommandTimeout   time.Duration
+	HostKeyAlgorithms                                string
+	Save                                             bool
+	Device                                           string
+	SSHAgent                                         bool
+	AgentSocket                                      string
+	Test                                             bool
 }
 
 func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) {
@@ -42,13 +42,13 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 	device := flags.String("device", "vyos", "device type: vyos or edgeos")
 	sshAgent := flags.Bool("ssh-agent", false, "authenticate through the SSH agent (supports hardware-backed keys)")
 	agentSocket := flags.String("agent-socket", "", "SSH agent socket or Windows pipe; implies --ssh-agent")
-	test := flags.Bool("test", false, "generate and deploy A/B test configurations, merging --merge-file each time")
+	test := flags.Bool("test", false, "generate and deploy two complete configurations from --base-file")
 	hosts := flags.String("known-hosts", "", "required: trusted SSH host keys file")
 	timeout := flags.Duration("confirm-timeout", 5*time.Minute, "verification window (whole minutes)")
 	connect := flags.Duration("connect-timeout", 30*time.Second, "SSH connection timeout")
 	command := flags.Duration("command-timeout", 30*time.Second, "device operation timeout")
 	algorithms := flags.String("host-key-algorithms", "", "comma-separated SSH host key algorithms (match the trusted device key)")
-	mergeFile := flags.String("merge-file", "", "configuration fragment to merge after loading the replacement file")
+	baseFile := flags.String("base-file", "", "local configuration to preserve in both test deployments")
 	save := flags.Bool("save", false, "persist configuration after acceptance")
 	rest := args
 	var file string
@@ -65,7 +65,7 @@ func parseDeployOptions(args []string, output io.Writer) (deployOptions, error) 
 		return deployOptions{}, errors.New("provide exactly one configuration file")
 	}
 	options := deployOptions{
-		File: file, MergeFile: *mergeFile, Host: *host, User: *user, Identity: *identity, KnownHosts: *hosts,
+		File: file, BaseFile: *baseFile, Host: *host, User: *user, Identity: *identity, KnownHosts: *hosts,
 		ConfirmTimeout: *timeout, ConnectTimeout: *connect, CommandTimeout: *command,
 		HostKeyAlgorithms: *algorithms, Save: *save, Device: *device, SSHAgent: *sshAgent || *agentSocket != "", AgentSocket: *agentSocket, Test: *test,
 	}
@@ -95,12 +95,14 @@ func (o deployOptions) validate() error {
 		if o.File != "" {
 			issues = append(issues, errors.New("--test generates its configurations and does not accept a configuration file"))
 		}
-		if o.MergeFile == "" {
-			issues = append(issues, errors.New("--test requires --merge-file"))
+		if o.BaseFile == "" {
+			issues = append(issues, errors.New("--test requires --base-file"))
 		}
 		if o.Save {
 			issues = append(issues, errors.New("--test does not save over the recovery configuration"))
 		}
+	} else if o.BaseFile != "" {
+		issues = append(issues, errors.New("--base-file requires --test"))
 	}
 	if strings.TrimSpace(o.Host) != "" {
 		hostname, port, err := net.SplitHostPort(o.Host)
@@ -210,16 +212,6 @@ func loadDeployment(options deployOptions) (deployment.Request, sshclient.Config
 	}
 	request := deployment.Request{
 		Artifact: deployment.Artifact{Content: content}, ConfirmTimeout: options.ConfirmTimeout, SaveAfterConfirm: options.Save,
-	}
-	if options.MergeFile != "" {
-		content, err := os.ReadFile(options.MergeFile)
-		if err != nil {
-			return deployment.Request{}, sshclient.Config{}, fmt.Errorf("--merge-file: %w", err)
-		}
-		if len(content) == 0 {
-			return deployment.Request{}, sshclient.Config{}, errors.New("--merge-file is empty")
-		}
-		request.MergeArtifact = &deployment.Artifact{Content: content}
 	}
 	sshConfig := sshclient.Config{
 		Address: options.Host, User: options.User, Auth: auth, AgentSocket: agentSocket, AgentPublicKey: agentPublicKey,

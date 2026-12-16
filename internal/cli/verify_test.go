@@ -6,7 +6,7 @@ import (
 )
 
 func TestTestModeRequiresManagementAndPreservesRecovery(t *testing.T) {
-	args := []string{"--test", "--device", "edgeos", "--host", "10.16.32.111:12244", "--user", "celebrimbor", "--ssh-agent", "--known-hosts", "hosts", "--merge-file", "management.boot"}
+	args := []string{"--test", "--device", "edgeos", "--host", "10.16.32.111:12244", "--user", "celebrimbor", "--ssh-agent", "--known-hosts", "hosts", "--base-file", "management.boot"}
 	options, err := parseDeployOptions(args, io.Discard)
 	if err != nil || !options.Test || !options.SSHAgent || options.Device != "edgeos" {
 		t.Fatalf("options=%+v err=%v", options, err)

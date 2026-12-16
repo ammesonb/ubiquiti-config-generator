@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/ammesonb/ubiquiti-config-generator/internal/logging"
@@ -16,7 +15,7 @@ import (
 func generateTestFiles(args []string, streams Streams) int {
 	flags := flag.NewFlagSet("--generate-test-files", flag.ContinueOnError)
 	flags.SetOutput(streams.Error)
-	management := flags.String("merge-file", "", "required: management configuration to preserve unchanged")
+	baseFile := flags.String("base-file", "", "required: local configuration to use for both test files")
 	directory := flags.String("output-dir", "", "required: new directory for generated test files")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -24,16 +23,11 @@ func generateTestFiles(args []string, streams Streams) int {
 		}
 		return 2
 	}
-	if *management == "" || *directory == "" || flags.NArg() != 0 {
-		_, _ = fmt.Fprintln(streams.Error, "--generate-test-files requires --merge-file and --output-dir, with no positional arguments")
+	if *baseFile == "" || *directory == "" || flags.NArg() != 0 {
+		_, _ = fmt.Fprintln(streams.Error, "--generate-test-files requires --base-file and --output-dir, with no positional arguments")
 		return 2
 	}
-	content, err := os.ReadFile(*management)
-	if err != nil {
-		_, _ = fmt.Fprintf(streams.Error, "--merge-file: %v\n", err)
-		return 2
-	}
-	files, err := manualTestFiles(content)
+	files, err := readTestFiles(*baseFile)
 	if err != nil {
 		_, _ = fmt.Fprintln(streams.Error, err)
 		return 2
@@ -57,7 +51,7 @@ func generateTestFiles(args []string, streams Streams) int {
 			return 1
 		}
 	}
-	_ = log.Info("Generated 2 test configurations and copied the management configuration unchanged.")
+	_ = log.Info("Generated two complete configurations containing the base settings.")
 	return 0
 }
 
@@ -68,35 +62,146 @@ type testFile struct {
 	absent   string
 }
 
-func manualTestFiles(management []byte) ([]testFile, error) {
-	if len(bytes.TrimSpace(management)) == 0 {
-		return nil, errors.New("--merge-file is empty")
+// Locate the opening brace without reserializing credentials, comments or firmware metadata.
+func mappingInsertionPoint(base []byte) (offset int, existing bool, err error) {
+	depth := 0
+	inSystem := false
+	var header string
+	invalid := errors.New("malformed or unsupported configuration structure")
+	for i := 0; i < len(base); i++ {
+		switch base[i] {
+		case ' ', '\t', '\r':
+			continue
+		case '\n':
+			header = ""
+		case '/':
+			if bytes.HasPrefix(base[i:], []byte("//")) {
+				end := bytes.IndexByte(base[i:], '\n')
+				if end < 0 {
+					i = len(base)
+				} else {
+					i += end
+				}
+				header = ""
+			} else if bytes.HasPrefix(base[i:], []byte("/*")) {
+				end := bytes.Index(base[i+2:], []byte("*/"))
+				if end < 0 {
+					return 0, false, invalid
+				}
+				i += end + 3
+			} else {
+				header = "other"
+			}
+		case '"':
+			header = "other"
+			i++
+			for i < len(base) && base[i] != '"' {
+				if base[i] == '\\' {
+					i++
+				}
+				i++
+			}
+			if i >= len(base) {
+				return 0, false, invalid
+			}
+		case '{':
+			if header == "" {
+				return 0, false, invalid
+			}
+			if depth == 0 && header == "system" {
+				if offset != 0 {
+					return 0, false, errors.New("multiple system blocks")
+				}
+				inSystem, offset = true, i+1
+			} else if inSystem && depth == 1 && header == "static-host-mapping" {
+				if existing {
+					return 0, false, errors.New("multiple system static-host-mapping blocks")
+				}
+				existing, offset = true, i+1
+			}
+			depth++
+			header = ""
+		case '}':
+			depth--
+			if depth < 0 {
+				return 0, false, invalid
+			}
+			if depth == 0 {
+				inSystem = false
+			}
+			header = ""
+		default:
+			start := i
+			for i+1 < len(base) && !strings.ContainsRune(" \t\r\n{}\"/", rune(base[i+1])) {
+				i++
+			}
+			if header == "" {
+				header = string(base[start : i+1])
+			} else {
+				header = "other"
+			}
+		}
 	}
+	if depth != 0 {
+		return 0, false, invalid
+	}
+	if offset == 0 {
+		return 0, false, errors.New("expected a top-level system block")
+	}
+	if bytes.HasPrefix(base[offset:], []byte("\r\n")) {
+		offset += 2
+	} else if offset < len(base) && base[offset] == '\n' {
+		offset++
+	}
+	return offset, existing, nil
+}
+
+func readTestFiles(path string) ([]testFile, error) {
+	base, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("--base-file: %w", err)
+	}
+	return manualTestFiles(base)
+}
+
+func manualTestFiles(base []byte) ([]testFile, error) {
+	if len(bytes.TrimSpace(base)) == 0 {
+		return nil, errors.New("--base-file is empty")
+	}
+	lower := bytes.ToLower(base)
 	for _, name := range []string{"ubq-retained.invalid", "ubq-removed.invalid", "ubq-added.invalid"} {
-		if bytes.Contains(management, []byte(name)) {
-			return nil, fmt.Errorf("--merge-file already contains reserved test hostname %s", name)
+		if bytes.Contains(lower, []byte(name)) {
+			return nil, fmt.Errorf("--base-file already contains reserved test hostname %s", name)
 		}
 	}
-	// A redirected 'show' has no firmware footer. Preserve one when supplied, without requiring it.
-	metadataLines := regexp.MustCompile(`(?m)^(?://[^\r\n]*(?:Warning:|vyos-config-version:|Release version:)[^\r\n]*|/\*[^\r\n]*(?:Warning:|vyatta-config-version:|Release version:)[^\r\n]*\*/)\r?$`).FindAll(management, -1)
-	metadata := bytes.Join(metadataLines, []byte("\n"))
+	offset, existing, err := mappingInsertionPoint(base)
+	if err != nil {
+		return nil, fmt.Errorf("--base-file: %w", err)
+	}
+	newline := "\n"
+	if bytes.Contains(base, []byte("\r\n")) {
+		newline = "\r\n"
+	}
 	render := func(name string, entries [][2]string, absent string) testFile {
-		var config strings.Builder
-		config.WriteString("system {\n    static-host-mapping {\n")
+		var block strings.Builder
+		if !existing {
+			block.WriteString("    static-host-mapping {\n")
+		}
 		for _, entry := range entries {
-			fmt.Fprintf(&config, "        host-name %s {\n            inet %s\n        }\n", entry[0], entry[1])
+			fmt.Fprintf(&block, "        host-name %s {\n            inet %s\n        }\n", entry[0], entry[1])
 		}
-		config.WriteString("    }\n}\n")
-		if len(metadata) > 0 {
-			config.WriteByte('\n')
-			config.Write(metadata)
-			config.WriteByte('\n')
+		if !existing {
+			block.WriteString("    }\n")
 		}
-		return testFile{name: name, content: []byte(config.String()), mappings: entries, absent: absent}
+		insert := strings.ReplaceAll(block.String(), "\n", newline)
+		if base[offset-1] != '\n' {
+			insert = newline + insert
+		}
+		content := bytes.Join([][]byte{base[:offset], []byte(insert), base[offset:]}, nil)
+		return testFile{name: name, content: content, mappings: entries, absent: absent}
 	}
 	return []testFile{
 		render("test-a.boot", [][2]string{{"ubq-retained.invalid", "192.0.2.10"}, {"ubq-removed.invalid", "192.0.2.20"}}, "ubq-added.invalid"),
 		render("test-b.boot", [][2]string{{"ubq-retained.invalid", "192.0.2.11"}, {"ubq-added.invalid", "192.0.2.30"}}, "ubq-removed.invalid"),
-		{name: "manual-testing.boot", content: bytes.Clone(management)},
 	}, nil
 }

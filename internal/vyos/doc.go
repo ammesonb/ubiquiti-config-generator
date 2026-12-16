@@ -46,7 +46,7 @@
 // Confirming directly on the device does not enable Save in this adapter session, so if you confirm manually, save on the device as well.
 //
 // **NOTE:**
-// LoadCandidate and CommitConfirmed refuse to proceed while a confirmation timer is already pending.
+// LoadCandidate, MergeCandidate and CommitConfirmed refuse to proceed while a confirmation timer is already pending.
 //
 // # Handling failures and closing the session
 //

@@ -2,7 +2,6 @@ package vyatta
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +29,7 @@ func (f *edgeOSTransport) Close() error { return nil }
 func TestNativeCommitUsesFirmwareCommand(t *testing.T) {
 	transport := &edgeOSTransport{result: sshclient.Result{Stdout: []byte("42")}}
 	s := newEdgeOSSession(transport)
-	s.loaded = true
+	s.staged = true
 	if err := s.CommitConfirmed(context.Background(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +54,7 @@ func TestFailurePreventsConfirmationAndSave(t *testing.T) {
 	for _, result := range []sshclient.Result{{}, {Stdout: []byte("garbage")}} {
 		transport := &edgeOSTransport{result: result}
 		s := newEdgeOSSession(transport)
-		s.loaded = true
+		s.staged = true
 		if err := s.CommitConfirmed(context.Background(), time.Minute); err == nil {
 			t.Fatal("accepted missing recovery job")
 		}
@@ -74,12 +73,12 @@ func TestFailurePreventsConfirmationAndSave(t *testing.T) {
 
 func TestPreflightCollectsFailuresBeforeReadingMetadata(t *testing.T) {
 	transport := &edgeOSTransport{result: sshclient.Result{
-		Stdout: []byte("merge is unavailable\nsensitive warning\ncommit-confirm is unavailable\nUBQ_PREFLIGHT:failed\n"),
+		Stdout: []byte("load is unavailable\nsensitive warning\ncommit-confirm is unavailable\nUBQ_PREFLIGHT:failed\n"),
 		Stderr: []byte("sensitive diagnostic"),
 	}}
 	err := prepareEdgeOS(context.Background(), newEdgeOSSession(transport))
 	requireStage(t, err, deployment.StagePrepare)
-	if transport.calls != 1 || !strings.Contains(err.Error(), "merge is unavailable\n") ||
+	if transport.calls != 1 || !strings.Contains(err.Error(), "load is unavailable\n") ||
 		!strings.HasSuffix(err.Error(), "commit-confirm is unavailable") || strings.Contains(err.Error(), "sensitive") {
 		t.Fatalf("unexpected preflight result after %d calls: %v", transport.calls, err)
 	}
@@ -87,7 +86,7 @@ func TestPreflightCollectsFailuresBeforeReadingMetadata(t *testing.T) {
 
 func TestUnknownPreflightFailureDoesNotExposeOutputOrAllowDeployment(t *testing.T) {
 	transport := &edgeOSTransport{result: sshclient.Result{
-		Stdout: []byte("merge is unavailable sensitive\nUBQ_PREFLIGHT:failed\n"),
+		Stdout: []byte("load is unavailable sensitive\nUBQ_PREFLIGHT:failed\n"),
 	}}
 	err := prepareEdgeOS(context.Background(), newEdgeOSSession(transport))
 	requireStage(t, err, deployment.StagePrepare)
@@ -97,7 +96,7 @@ func TestUnknownPreflightFailureDoesNotExposeOutputOrAllowDeployment(t *testing.
 }
 
 func TestPreflightRejectsInvalidReports(t *testing.T) {
-	for _, report := range []string{"", "merge is unavailable\n", "UBQ_PREFLIGHT:failed\nUBQ_PREFLIGHT:passed\n", "merge is unavailable\nUBQ_PREFLIGHT:passed\n"} {
+	for _, report := range []string{"", "load is unavailable\n", "UBQ_PREFLIGHT:failed\nUBQ_PREFLIGHT:passed\n", "load is unavailable\nUBQ_PREFLIGHT:passed\n"} {
 		transport := &edgeOSTransport{result: sshclient.Result{Stdout: []byte(report)}}
 		err := prepareEdgeOS(context.Background(), newEdgeOSSession(transport))
 		requireStage(t, err, deployment.StagePrepare)
@@ -126,23 +125,5 @@ func TestUploadAddsMetadataWithoutChangingManagementSettings(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(transport.input), string(config)) || !strings.Contains(string(transport.input), "vyatta-config-version:") {
 		t.Fatal("did not preserve body and append firmware metadata")
-	}
-}
-
-func TestMergeFailureStopsCommit(t *testing.T) {
-	transport := &edgeOSTransport{}
-	s := newEdgeOSSession(transport)
-	s.loaded = true
-	s.files["management.boot"] = true
-	transport.err = errors.New("merge failed")
-	if err := s.MergeCandidate(context.Background(), "management.boot"); err == nil {
-		t.Fatal("ignored merge failure")
-	}
-	calls := transport.calls
-	if err := s.CommitConfirmed(context.Background(), time.Minute); err == nil {
-		t.Fatal("ignored failed candidate")
-	}
-	if transport.calls != calls {
-		t.Fatal("attempted commit after failed merge")
 	}
 }

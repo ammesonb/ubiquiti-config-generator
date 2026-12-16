@@ -16,8 +16,8 @@ import (
 )
 
 const usageText = `Usage: ubiquiti-config-generator deploy FILE [--device TYPE] --host HOST:PORT --user USER --identity KEY --known-hosts FILE [--confirm-timeout 5m] [--save]
-       ubiquiti-config-generator --test [--device TYPE] --merge-file MANAGEMENT --host HOST:PORT --user USER --ssh-agent --known-hosts FILE
-       ubiquiti-config-generator --generate-test-files --merge-file MANAGEMENT --output-dir NEW_DIRECTORY
+       ubiquiti-config-generator --test [--device TYPE] --base-file FILE --host HOST:PORT --user USER --ssh-agent --known-hosts FILE
+       ubiquiti-config-generator --generate-test-files --base-file FILE --output-dir NEW_DIRECTORY
 
 --device selects the device type: vyos (default) or edgeos.
 Verify connectivity and intended settings on the device before accepting the changes.
@@ -74,13 +74,13 @@ func Run(ctx context.Context, args []string, streams Streams) int {
 	verifier := accessVerifier{sshConfig: sshConfig}
 	runner := deployment.Runner{Dialer: dialer, Verify: verifier.Verify, Progress: func(stage deployment.Stage) { _ = log.Info("Deployment: " + string(stage)) }}
 	if options.Test {
-		files, err := manualTestFiles(request.MergeArtifact.Content)
+		files, err := readTestFiles(options.BaseFile)
 		if err != nil {
 			_ = errorsLog.Error(err.Error())
 			return 2
 		}
 		approve := approval(streams, false)
-		for _, file := range files[:2] {
+		for _, file := range files {
 			_ = log.Info("Deploying generated " + file.name)
 			request.Artifact = deployment.Artifact{Content: file.content}
 			verifier.TestFile = file

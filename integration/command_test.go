@@ -104,7 +104,7 @@ func TestDeployCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	var testOutput bytes.Buffer
-	args := []string{"--test", "--device", "vyos", "--merge-file", management, "--host", cfg.Address, "--user", cfg.User, "--identity", lab.identityPath, "--known-hosts", lab.knownHostsPath, "--host-key-algorithms", "ssh-ed25519", "--confirm-timeout", "1m", "--command-timeout", "1m"}
+	args := []string{"--test", "--device", "vyos", "--base-file", management, "--host", cfg.Address, "--user", cfg.User, "--identity", lab.identityPath, "--known-hosts", lab.knownHostsPath, "--host-key-algorithms", "ssh-ed25519", "--confirm-timeout", "1m", "--command-timeout", "1m"}
 	code = cli.Run(ctx, args, cli.Streams{Input: strings.NewReader("yes\nyes\n"), Output: &testOutput, Error: &testOutput, Interactive: true})
 	if code != 0 || !strings.Contains(testOutput.String(), "A/B deployment checks passed") {
 		t.Fatalf("manual test mode: %d %s", code, testOutput.String())

@@ -39,24 +39,24 @@ func TestDeployVerifiesAccessWithoutRequiringTestMappings(t *testing.T) {
 
 // Exercise the production CLI and SSH transport against controlled firmware responses.
 func TestEdgeOSTestCommand(t *testing.T) {
-	for _, failMerge := range []bool{false, true} {
-		t.Run(map[bool]string{false: "A_and_B", true: "merge_failure"}[failMerge], func(t *testing.T) {
-			address, key, hosts, state := edgeOSTestServer(t, failMerge)
+	for _, failLoad := range []bool{false, true} {
+		t.Run(map[bool]string{false: "A_and_B", true: "load_failure"}[failLoad], func(t *testing.T) {
+			address, key, hosts, state := edgeOSTestServer(t, failLoad)
 			management := filepath.Join(t.TempDir(), "access.boot")
-			if err := os.WriteFile(management, []byte("interfaces { ethernet eth0 { address 10.16.32.111/24 } }"), 0o600); err != nil {
+			if err := os.WriteFile(management, []byte("system {\n    host-name baseline\n}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			var output bytes.Buffer
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			code := Run(ctx, []string{"--test", "--device", "edgeos", "--host", address, "--user", "test", "--identity", key, "--known-hosts", hosts, "--merge-file", management}, Streams{Input: strings.NewReader("yes\nyes\n"), Output: &output, Error: &output, Interactive: true})
+			code := Run(ctx, []string{"--test", "--device", "edgeos", "--host", address, "--user", "test", "--identity", key, "--known-hosts", hosts, "--base-file", management}, Streams{Input: strings.NewReader("yes\nyes\n"), Output: &output, Error: &output, Interactive: true})
 			state.mu.Lock()
 			defer state.mu.Unlock()
-			if failMerge {
-				if code != 1 || state.commits != 0 || state.confirms != 0 || !strings.Contains(output.String(), "deployment merge failed") {
+			if failLoad {
+				if code != 1 || state.commits != 0 || state.confirms != 0 || !strings.Contains(output.String(), "deployment load failed") {
 					t.Fatalf("code=%d commits=%d confirms=%d output=%s", code, state.commits, state.confirms, output.String())
 				}
-			} else if code != 0 || state.commits != 2 || state.confirms != 2 || state.verifications != 2 || state.uploads != 4 || state.saves != 0 {
+			} else if code != 0 || state.commits != 2 || state.confirms != 2 || state.verifications != 2 || state.uploads != 2 || state.saves != 0 {
 				t.Fatalf("code=%d commits=%d confirms=%d verifies=%d uploads=%d saves=%d output=%s", code, state.commits, state.confirms, state.verifications, state.uploads, state.saves, output.String())
 			}
 		})
@@ -71,7 +71,7 @@ type edgeOSTestState struct {
 	commits, confirms, verifications, uploads, saves int
 }
 
-func edgeOSTestServer(t *testing.T, failMerge bool) (string, string, string, *edgeOSTestState) {
+func edgeOSTestServer(t *testing.T, failLoad bool) (string, string, string, *edgeOSTestState) {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -135,7 +135,7 @@ func edgeOSTestServer(t *testing.T, failMerge bool) (string, string, string, *ed
 				go ssh.DiscardRequests(requests)
 				var handlers sync.WaitGroup
 				var candidate string
-				var loaded, merged bool
+				var loaded bool
 				for incoming := range channels {
 					channel, requests, err := incoming.Accept()
 					if err != nil {
@@ -172,7 +172,9 @@ func edgeOSTestServer(t *testing.T, failMerge bool) (string, string, string, *ed
 							switch {
 							case strings.HasPrefix(payload.Command, "umask 077; cat >"):
 								state.uploads++
-								if strings.Contains(script, "ubq-removed.invalid") {
+								if strings.Contains(script, "ubq-") && !strings.Contains(script, "host-name baseline") {
+									status = 1
+								} else if strings.Contains(script, "ubq-removed.invalid") {
 									candidate = "A"
 								} else if strings.Contains(script, "ubq-added.invalid") {
 									candidate = "B"
@@ -181,11 +183,12 @@ func edgeOSTestServer(t *testing.T, failMerge bool) (string, string, string, *ed
 								}
 							case strings.Contains(payload.Command, "show configuration commands"):
 								state.verifications++
-								if state.active == "ordinary" {
+								switch state.active {
+								case "ordinary":
 									output = "set system host-name router\n"
-								} else if state.active == "A" {
+								case "A":
 									output = "set system static-host-mapping host-name ubq-retained.invalid inet '192.0.2.10'\nset system static-host-mapping host-name ubq-removed.invalid inet '192.0.2.20'\n"
-								} else {
+								case "B":
 									output = "set system static-host-mapping host-name ubq-retained.invalid inet '192.0.2.11'\nset system static-host-mapping host-name ubq-added.invalid inet '192.0.2.30'\n"
 								}
 							case strings.Contains(script, "type commit-confirm"):
@@ -194,13 +197,11 @@ func edgeOSTestServer(t *testing.T, failMerge bool) (string, string, string, *ed
 								output = "/* === vyatta-config-version: \"system@1\" === */\n"
 							case strings.Contains(script, "\nload '"):
 								loaded = true
-							case strings.Contains(script, "\nmerge '"):
-								merged = true
-								if failMerge {
+								if failLoad {
 									status = 1
 								}
 							case strings.Contains(script, "\ncommit-confirm "):
-								if !loaded || (!merged && candidate != "ordinary") || candidate == "" {
+								if !loaded || candidate == "" {
 									status = 1
 								} else {
 									state.commits++

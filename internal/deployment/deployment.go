@@ -10,14 +10,13 @@ type Artifact struct {
 // Request pairs a replacement configuration with the time allowed to verify
 // it before the device rolls back unconfirmed changes.
 type Request struct {
-	Artifact      Artifact
-	MergeArtifact *Artifact
+	Artifact Artifact
 
 	ConfirmTimeout   time.Duration
 	SaveAfterConfirm bool
 }
 
-// RemoteFile is the handle passed from Upload to LoadCandidate.
+// RemoteFile identifies an upload within the session that owns it.
 type RemoteFile string
 
 // Configuration is a snapshot of the settings currently active on the device.

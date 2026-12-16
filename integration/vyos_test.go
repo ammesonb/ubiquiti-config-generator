@@ -93,6 +93,35 @@ func TestVyOSSession(t *testing.T) {
 			t.Fatalf("expected %s failure, got %v", expected, err)
 		}
 	}
+	t.Run("standalone_merge", func(t *testing.T) {
+		s := open(t)
+		partial := `system {
+    static-host-mapping {
+        host-name merged.invalid {
+            inet 192.0.2.40
+        }
+    }
+}
+// Warning:` + footer
+		file, err := s.Upload(ctx, deployment.Artifact{Content: []byte(partial)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MergeCandidate(ctx, file); err != nil {
+			t.Fatal(err)
+		}
+		if active, err := s.ReadActiveConfiguration(ctx); err != nil || !bytes.Equal(active, baseline) {
+			t.Fatal("expected the original configuration to remain active until commit")
+		}
+		if err := s.CommitConfirmed(ctx, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		requireSetting(t, activeConfig(t, cfg), "set system static-host-mapping host-name merged.invalid inet '192.0.2.40'")
+		if err := s.Confirm(ctx); err != nil {
+			t.Fatal(err)
+		}
+		closeAndCheck(t, s, file)
+	})
 	var confirmed, saved string
 	if !t.Run("replace_confirm_save", func(t *testing.T) {
 		for _, artifact := range []deployment.Artifact{a, b} {

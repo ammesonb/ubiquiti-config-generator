@@ -52,7 +52,12 @@ A disconnected device or an ended confirmation window does not establish whether
 If the device offers multiple SSH host keys, use `--host-key-algorithms` to select algorithms matching the keys trusted in your known-hosts file.
 Use `deploy --help` for connection and operation timeout options.
 
-Use `--generate-test-files --merge-file MANAGEMENT --output-dir NEW_DIRECTORY` to write the files locally without deploying them.
+Use `--generate-test-files --base-file FILE --output-dir NEW_DIRECTORY` to inspect two complete test configurations locally.
+Both files include the base configuration and its credentials, so keep them private.
+To deploy the pair, use `--test --base-file FILE` with the device and SSH options above.
+Each deployment replaces the running configuration, so the base file must include everything needed to retain access.
+Test mode checks the host mapping changes and asks for confirmation after each deployment.
+It leaves accepted changes running without saving them across a restart.
 
 See the [documentation index](docs/README.md), [feature articles](docs/features/README.md), [roadmap](docs/roadmap.md), and [planned testing strategy](docs/testing.md) for the Go implementation.
 The product remains a GitHub App installed on separate repositories that hold actual device settings and configuration files.

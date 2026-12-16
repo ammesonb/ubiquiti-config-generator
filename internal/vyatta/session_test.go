@@ -96,8 +96,53 @@ func TestUploadPreservesBytesAndLoadRejectsForeignPaths(t *testing.T) {
 	}
 	before := client.calls
 	requireStage(t, s.LoadCandidate(context.Background(), "/tmp/foreign'; command"), deployment.StageLoad)
+	requireStage(t, s.MergeCandidate(context.Background(), "/tmp/foreign'; command"), deployment.StageMerge)
 	if client.calls != before {
 		t.Fatal("foreign file path reached the device")
+	}
+}
+
+func TestMergeChecksAvailabilityOnlyOnRequest(t *testing.T) {
+	ctx := context.Background()
+	if strings.Contains(preflightScript(edgeOSChecks), "type merge") {
+		t.Fatal("ordinary EdgeOS deployments require merge")
+	}
+	client := &fakeTransport{}
+	s := newEdgeOSSession(client)
+	file, err := s.Upload(ctx, deployment.Artifact{Content: []byte("system {}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.result.Stdout = []byte("merge is unavailable\nUBQ_PREFLIGHT:failed\n")
+	err = s.MergeCandidate(ctx, file)
+	requireStage(t, err, deployment.StagePrepare)
+	if !strings.Contains(err.Error(), "merge is unavailable") || !bytes.Contains(client.input, []byte("type merge")) || client.calls != 2 {
+		t.Fatalf("expected only upload and the merge check, got %d calls and %v", client.calls, err)
+	}
+	requireStage(t, s.CommitConfirmed(ctx, time.Minute), deployment.StageCommit)
+	if client.calls != 2 {
+		t.Fatal("commit reached the device after failed merge preflight")
+	}
+}
+
+func TestStandaloneMerge(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeTransport{}
+	s := newEdgeOSSession(client)
+	file, err := s.Upload(ctx, deployment.Artifact{Content: []byte("system {}")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.result.Stdout = []byte("UBQ_PREFLIGHT:passed\n")
+	if err := s.MergeCandidate(ctx, file); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(client.input), "merge '"+string(file)+"'") || !strings.Contains(string(client.input), s.commands.requireNoPendingRollback) {
+		t.Fatal("expected a guarded merge of the uploaded file")
+	}
+	client.result.Stdout = []byte("42")
+	if err := s.CommitConfirmed(ctx, time.Minute); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -105,7 +150,7 @@ func TestCommitRejectsUnrepresentableTimeout(t *testing.T) {
 	for _, timeout := range []time.Duration{0, -time.Minute, time.Second, 90 * time.Second} {
 		client := &fakeTransport{}
 		s := newSession(client)
-		s.loaded = true
+		s.staged = true
 		requireStage(t, s.CommitConfirmed(context.Background(), timeout), deployment.StageCommit)
 		if client.calls != 0 {
 			t.Fatal("invalid rollback window reached the device")
@@ -146,36 +191,5 @@ func TestCommandDiagnosticsAreRetainedWithoutPrinting(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "sensitive-configuration") {
 		t.Fatal("printable error exposed native diagnostics")
-	}
-}
-
-func TestMergeFailurePreventsCommit(t *testing.T) {
-	ctx := context.Background()
-	client := &fakeTransport{}
-	s := newSession(client)
-	base, err := s.Upload(ctx, deployment.Artifact{Content: []byte("base")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	overlay, err := s.Upload(ctx, deployment.Artifact{Content: []byte("overlay")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.LoadCandidate(ctx, base); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.MergeCandidate(ctx, overlay); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(client.input), "merge '"+string(overlay)+"'") {
-		t.Fatal("did not invoke native merge")
-	}
-	cause := errors.New("merge failed")
-	client.err = cause
-	requireStage(t, s.MergeCandidate(ctx, overlay), deployment.StageMerge)
-	calls := client.calls
-	requireStage(t, s.CommitConfirmed(ctx, time.Minute), deployment.StageCommit)
-	if client.calls != calls {
-		t.Fatal("attempted commit after failed merge")
 	}
 }

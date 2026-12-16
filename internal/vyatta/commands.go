@@ -129,11 +129,14 @@ var edgeOSCommands = firmwareCommands{
 
 var edgeOSMetadataLine = regexp.MustCompile(`(?m)^/\*[^\r\n]*(?:Warning:|vyatta-config-version:|Release version:)[^\r\n]*\*/$`)
 
+var mergeChecks = []preflightCheck{
+	{"type merge", "merge is unavailable"},
+}
+
 var edgeOSChecks = []preflightCheck{
 	{"type commit-confirm", "commit-confirm is unavailable"},
 	{"type load", "load is unavailable"},
 	{"type confirm", "confirm is unavailable"},
-	{"type merge", "merge is unavailable"},
 	{"test -x /opt/vyatta/sbin/vyatta-save-config.pl", "configuration save utility is unavailable"},
 	{"grep -Fq '/var/run/confirm.job' /opt/vyatta/sbin/vyatta-config-mgmt.pl", "cannot verify rollback job tracking"},
 	{"sudo -n atq", "cannot inspect pending rollback jobs"},
